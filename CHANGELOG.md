@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [1.5.7] — 2026-11-29
+
 ### Fixed
 - arm64 builds on GCC 11: bitllm.c builds its dotprod/i8mm kernels in separate translation units and selects them at run time (the Linux arm64 build failed on ubuntu-22.04).
 
