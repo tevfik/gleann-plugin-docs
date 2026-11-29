@@ -3,6 +3,7 @@
 ## [Unreleased]
 
 ### Fixed
+- arm64 builds on GCC 11: bitllm.c builds its dotprod/i8mm kernels in separate translation units and selects them at run time (the Linux arm64 build failed on ubuntu-22.04).
 
 - Linux release binaries run on glibc 2.35+ (Ubuntu 22.04/24.04) again; v1.5.6 needed glibc 2.38. The Linux release jobs
   now build on ubuntu-22.04 and fail when any binary or bundled library needs a newer glibc.
