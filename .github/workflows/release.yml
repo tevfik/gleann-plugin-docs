@@ -11,10 +11,16 @@ on:
 permissions:
   contents: write
 
+# Oldest glibc a Linux release asset may require (Ubuntu 22.04 = 2.35). Linux
+# build jobs run on ubuntu-22.04 runners and scripts/check-glibc-floor.sh fails
+# the job if any binary or bundled .so references a newer GLIBC_ version.
+env:
+  GLIBC_FLOOR: "2.35"
+
 jobs:
   test:
     name: Unit & Integration Tests
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
         with:
@@ -40,7 +46,7 @@ jobs:
 
   test-arm64:
     name: Unit & Integration Tests (linux-arm64)
-    runs-on: ubuntu-24.04-arm
+    runs-on: ubuntu-22.04-arm
     steps:
       - uses: actions/checkout@v4
         with:
@@ -67,7 +73,7 @@ jobs:
   build-linux-amd64:
     name: Build Linux AMD64
     needs: test
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
         with:
@@ -91,6 +97,11 @@ jobs:
           cd dist
           tar -czf gleann-plugin-docs-linux-amd64.tar.gz gleann-plugin-docs-linux-amd64
 
+      - name: Check glibc floor and smoke test
+        run: |
+          scripts/check-glibc-floor.sh "$GLIBC_FLOOR" dist/gleann-plugin-docs-linux-amd64
+          HOME="$RUNNER_TEMP/smoke-home" dist/gleann-plugin-docs-linux-amd64 --version
+
       - name: Upload Artifact
         uses: actions/upload-artifact@v4
         with:
@@ -100,7 +111,7 @@ jobs:
   build-linux-arm64:
     name: Build Linux ARM64
     needs: [test, test-arm64]
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
         with:
@@ -132,6 +143,9 @@ jobs:
             -o dist/gleann-plugin-docs-linux-arm64 ./cmd/gleann-plugin-docs
           cd dist
           tar -czf gleann-plugin-docs-linux-arm64.tar.gz gleann-plugin-docs-linux-arm64
+
+      - name: Check glibc floor
+        run: scripts/check-glibc-floor.sh "$GLIBC_FLOOR" dist/gleann-plugin-docs-linux-arm64
 
       - name: Upload Artifact
         uses: actions/upload-artifact@v4
