@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Linux release binaries run on glibc 2.35+ (Ubuntu 22.04/24.04) again; v1.5.6 needed glibc 2.38. The Linux release jobs
+  now build on ubuntu-22.04 and fail when any binary or bundled library needs a newer glibc.
+
 ## [1.5.6] — 2026-11-26
 
 ### Fixed
