@@ -557,7 +557,7 @@ func runConfig(args []string) int {
 		return 0
 	}
 	if args[0] != "set" || len(args) != 3 {
-		fmt.Fprintln(os.Stderr, "usage: gleann-plugin-docs config [show | set <engine|ocr_profile|dpi|vlm|deep_tables|indra_license_accepted> <value>]")
+		fmt.Fprintln(os.Stderr, "usage: gleann-plugin-docs config [show | set <engine|ocr_profile|tesseract_langs|tesseract|dpi|vlm|deep_tables|indra_license_accepted> <value>]")
 		return 2
 	}
 	key, val := args[1], args[2]

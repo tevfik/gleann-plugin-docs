@@ -8,6 +8,8 @@ import (
 	"image"
 	"io"
 	"os/exec"
+
+	"github.com/tevfik/gleann-plugin-docs/internal/tesseract"
 )
 
 // Typed conversion failures. The HTTP layer maps them to status codes:
@@ -36,7 +38,9 @@ func classifyError(err error) error {
 	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded),
 		errors.Is(err, ErrCorruptInput), errors.Is(err, ErrBackendUnavailable), errors.Is(err, ErrTooLarge):
 		return err
-	case errors.Is(err, errAnyDocNotAvailable), errors.Is(err, exec.ErrNotFound):
+	case errors.Is(err, tesseract.ErrOutputTooLarge):
+		return fmt.Errorf("%w: %w", ErrTooLarge, err)
+	case errors.Is(err, errAnyDocNotAvailable), errors.Is(err, exec.ErrNotFound), errors.Is(err, tesseract.ErrUnusable):
 		return fmt.Errorf("%w: %w", ErrBackendUnavailable, err)
 	}
 	var exitErr *exec.ExitError

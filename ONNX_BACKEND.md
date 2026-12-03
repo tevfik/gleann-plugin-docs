@@ -56,14 +56,46 @@ GLEANN_DOCLING_ONNX=1 ./bin/gleann-plugin-docs convert scan.pdf
 parser, the PP-OCR profile, the Granite VLM and the PDF DPI, see which models are installed, download them
 (SHA-256 checked) and register the plugin in `~/.gleann/plugins.json`. It writes `~/.gleann/docs.json`;
 `GLEANN_DOCS_CONFIG` points elsewhere. Without a terminal use `gleann-plugin-docs config show` and
-`config set <engine|ocr_profile|dpi|vlm|deep_tables|indra_license_accepted> <value>`.
+`config set <engine|ocr_profile|tesseract_langs|tesseract|dpi|vlm|deep_tables|indra_license_accepted> <value>`.
 
 A variable that is set always wins over the file. Engines: `auto` (layout + PP-OCR when installed, the
-default), `paddle` (same, downloads what is missing), `indra`, `off`. `indra` without its models falls
+default), `paddle` (same, downloads what is missing), `indra`, `tesseract` (external command, see below), `off`. `indra` without its models falls
 back to layout + PP-OCR when that is installed, so scanned pages are never silently dropped.
 
 `gleann-plugin-docs --install` registers the plugin with a 900 s request timeout (gleann's default of 120 s
 cut off scanned PDFs of roughly 70 pages at about 1.7 s per page on a 20-core ARM box).
+
+## Tesseract engine (optional)
+
+Select `engine: "tesseract"` (or `GLEANN_DOCLING_ONNX_ENGINE=tesseract`) to read scanned documents with the
+external [Tesseract](https://github.com/tesseract-ocr/tesseract) command instead of the ONNX models. It is meant
+for scanned documents in Turkish and other languages whose letters the Latin PP-OCR model drops or confuses
+(for example the dotless `ı`): with `tur+eng` Tesseract reads them correctly. Nothing is linked: the plugin runs
+the `tesseract` executable, so no ONNX Runtime or model download is needed.
+
+| Setting (config file / env) | Meaning |
+|---|---|
+| `tesseract_langs` / `GLEANN_TESSERACT_LANGS` | languages joined by `+`, default `eng`; only `A-Z a-z 0-9 _` and `+` are accepted (so `script/Latin`-style names are not). Each needs its language package (`tesseract-ocr-tur`, `tesseract-lang`, ...). `eng` is the default because it ships with every Tesseract package, so the plugin works without extra installs. |
+| `tesseract` / `GLEANN_TESSERACT_BIN` | path of the executable (not editable over HTTP: `config set`, the config file or the variable); empty = `tesseract` (`tesseract.exe` on Windows) on PATH |
+
+**Where it applies.** Tesseract takes the place of the ONNX page parser (the Granite VLM, when enabled with
+`GLEANN_DOCLING_VLM=1`, still reads images and the first `GLEANN_DOCLING_VLM_MAX_PAGES` scanned pages first; keep it
+off to use Tesseract for everything): scanned PDF pages (those without a text
+layer), standalone images (`.png .jpg .tif .bmp .webp`) and pictures inside `.docx`/`.pptx`. Pages with a
+text layer still use the exact `pdftotext` text. Tesseract finds no tables, so the layout-model table
+rebuild on digital pages is not run. It returns plain text; there are no layout blocks.
+
+**How it runs.** Per page, the plugin writes the rendered page (at the configured DPI, passed as `--dpi`) to a
+temporary PNG and runs `tesseract <png> stdout -l <langs> --dpi <n>` without a shell. A run is limited to 2
+minutes and the request's own deadline, its output to the conversion's Markdown size limit (a page that exceeds it
+is dropped from a PDF, and an oversize image answers 413), and a cancelled request kills the process. Each run gets
+`OMP_THREAD_LIMIT=1` unless that variable is already set.
+
+**When it is missing.** The plugin still starts. Conversions that need OCR fail with 503 and a message naming
+the executable and how to install it (`apt install tesseract-ocr tesseract-ocr-tur`, `brew install tesseract
+tesseract-lang`, `winget install UB-Mannheim.TesseractOCR`, `choco install tesseract`); `/health` reports
+`"tesseract": false` and lists the scanned-PDF and image formats under `missing`. A missing language package
+fails the same way. Text-layer PDFs and Office files are unaffected, and the default engine is unchanged.
 
 ## Indra OCR engine (optional)
 

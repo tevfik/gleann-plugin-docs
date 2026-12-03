@@ -70,26 +70,31 @@ func (e *EIFDoclingEngine) BackendStatus() map[string]bool {
 		return map[string]bool{}
 	}
 	tools, soffice, anydoc := e.probeTools()
-	return map[string]bool{
+	status := map[string]bool{
 		"docling-vlm":    e.vlmStatus(),
-		"onnx-docparser": e.hybrid != nil,
+		"onnx-docparser": e.hybrid != nil && e.tesseractReader() == nil,
 		"pdftotext":      tools["pdftotext"],
 		"pdftoppm":       tools["pdftoppm"],
 		"libreoffice":    soffice,
 		"anydoc":         anydoc,
 	}
+	if r := e.tesseractReader(); r != nil {
+		status["tesseract"] = r.Available() // reported only when it is the selected engine
+	}
+	return status
 }
 
 // MissingFormats lists the formats that fail for want of a backend.
 func (e *EIFDoclingEngine) MissingFormats() []string {
 	b := e.BackendStatus()
 	var out []string
+	ocr := b["docling-vlm"] || b["onnx-docparser"] || b["tesseract"]
 	if !b["pdftotext"] {
 		out = append(out, ".pdf")
-	} else if !b["pdftoppm"] || !(b["docling-vlm"] || b["onnx-docparser"]) {
+	} else if !b["pdftoppm"] || !ocr {
 		out = append(out, ".pdf (scanned)")
 	}
-	if !(b["docling-vlm"] || b["onnx-docparser"]) {
+	if !ocr {
 		out = append(out, ".png (OCR)", ".jpg (OCR)", ".tif (OCR)", ".bmp (OCR)", ".webp (OCR)")
 	}
 	if !b["anydoc"] {

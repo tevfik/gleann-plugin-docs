@@ -205,7 +205,7 @@ func (e *EIFDoclingEngine) IsAvailable() bool {
 	if e == nil {
 		return false
 	}
-	return e.hybrid != nil || e.vlmStatus()
+	return e.hybridUsable() || e.vlmStatus()
 }
 
 // vlmUsable reports whether the VLM is loaded or can still be loaded on demand:
@@ -682,6 +682,8 @@ func (e *EIFDoclingEngine) convertPDF(ctx context.Context, pdfPath string) (stri
 	result := make([]string, len(pages))
 	var skipped []int
 	vlmPages, budget := 0, vlmPageBudget()
+	var failedPages int // scanned pages that could not be rendered or read
+	var lastPageErr error
 	done := make([]bool, len(pages))
 	if e.hybrid == nil && e.vlmUsable() {
 		// VLM only: render the scanned pages, then pipeline them through the model.
@@ -743,15 +745,22 @@ func (e *EIFDoclingEngine) convertPDF(ctx context.Context, pdfPath string) (stri
 		imgs, cleanup, err := renderPDFPagesDPI(ctx, pdfPath, i+1, i+1, e.pageDPI())
 		if err != nil {
 			log.Printf("[docling-eif] warning: page %d: %v", i+1, err)
+			failedPages++
+			lastPageErr = err
 			continue
 		}
 		md, usedVLM, err := e.readScanned(ctx, imgs[0], vlmPages < budget || e.hybrid == nil)
 		cleanup()
+		if fatalOCR(err) {
+			return "", 0, err
+		}
 		if usedVLM {
 			vlmPages++
 		}
 		if err != nil {
 			log.Printf("[docling-eif] warning: failed page %d: %v", i+1, err)
+			failedPages++
+			lastPageErr = err
 			continue
 		}
 		if err := chargeText(ob, md); err != nil {
@@ -769,6 +778,14 @@ func (e *EIFDoclingEngine) convertPDF(ctx context.Context, pdfPath string) (stri
 			kept = append(kept, r)
 		}
 	}
+	if len(kept) == 0 && e.canReadScanned() {
+		// A reader exists, so "no OCR available" would be wrong: either every
+		// scanned page failed (say so) or the pages simply hold no text.
+		if failedPages > 0 {
+			return "", 0, fmt.Errorf("OCR failed on %d page(s) of %s: %w", failedPages, filepath.Base(pdfPath), lastPageErr)
+		}
+		return "", len(pages), nil
+	}
 	if len(kept) == 0 {
 		return "", 0, fmt.Errorf("%w: no extractable text in %s: scanned PDF and no OCR/VLM available (set GLEANN_DOCLING_ONNX=1 or GLEANN_DOCLING_VLM=1)", ErrBackendUnavailable, filepath.Base(pdfPath))
 	}
@@ -785,7 +802,7 @@ func (e *EIFDoclingEngine) convertPDF(ctx context.Context, pdfPath string) (stri
 // from the positions of its text-layer words (no OCR, so no recognition
 // errors) and spliced into the page at its place. Any failure keeps the plain text.
 func (e *EIFDoclingEngine) readDigitalPage(ctx context.Context, pdfPath string, page int, text string) string {
-	if e.hybrid == nil {
+	if e.hybrid == nil || e.tesseractReader() != nil { // Tesseract finds no tables: skip the render
 		return text
 	}
 	imgs, cleanup, err := renderPDFPagesDPI(ctx, pdfPath, page, page, e.pageDPI())
@@ -825,6 +842,7 @@ func (e *EIFDoclingEngine) convertPDFAllVLM(ctx context.Context, pdfPath string)
 	defer cleanup()
 
 	var pageMarkdowns []string
+	var lastPageErr error
 	if e.hybrid == nil {
 		mds, errs := e.convertImagesVLM(ctx, imgs)
 		for i, md := range mds {
@@ -833,6 +851,7 @@ func (e *EIFDoclingEngine) convertPDFAllVLM(ctx context.Context, pdfPath string)
 					return "", 0, ctx.Err()
 				}
 				log.Printf("[docling-eif] warning: failed page %s: %v", imgs[i], errs[i])
+				lastPageErr = errs[i]
 				continue
 			}
 			if err := chargeText(ob, md); err != nil {
@@ -849,8 +868,12 @@ func (e *EIFDoclingEngine) convertPDFAllVLM(ctx context.Context, pdfPath string)
 			return "", 0, ctx.Err()
 		}
 		md, err := e.convertPage(ctx, img)
+		if fatalOCR(err) {
+			return "", 0, err
+		}
 		if err != nil {
 			log.Printf("[docling-eif] warning: failed page %s: %v", img, err)
+			lastPageErr = err
 			continue
 		}
 		if err := chargeText(ob, md); err != nil {
@@ -859,6 +882,9 @@ func (e *EIFDoclingEngine) convertPDFAllVLM(ctx context.Context, pdfPath string)
 		pageMarkdowns = append(pageMarkdowns, md)
 	}
 	if len(pageMarkdowns) == 0 {
+		if lastPageErr != nil {
+			return "", 0, fmt.Errorf("no content extracted from pdf pages: %w", lastPageErr)
+		}
 		return "", 0, fmt.Errorf("no content extracted from pdf pages")
 	}
 	joined, err := joinBudgeted(ob, pageMarkdowns, "\n\n---\n\n")

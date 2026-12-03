@@ -1,6 +1,7 @@
 package config
 
 import (
+	"os"
 	"path/filepath"
 	"testing"
 )
@@ -25,7 +26,7 @@ func TestSettingsRules(t *testing.T) {
 	if _, errs := r.Update(c, map[string]any{"vlm": false}); len(errs) > 0 || c.Deep {
 		t.Errorf("turning the VLM off must clear deep tables: %v %+v", errs, c)
 	}
-	for key, bad := range map[string]any{"engine": "tesseract", "ocr_profile": "arabic", "dpi": 1000.0} {
+	for key, bad := range map[string]any{"engine": "klingon", "tesseract_langs": "tur;eng", "ocr_profile": "arabic", "dpi": 1000.0} {
 		if err := r.Set(c, key, bad); err == nil {
 			t.Errorf("%s=%v accepted", key, bad)
 		}
@@ -55,5 +56,39 @@ func TestNewSettingsBecomeEnvironment(t *testing.T) {
 	}
 	if err := Settings().Set(c, "soffice", "/no/such/soffice"); err == nil {
 		t.Error("a missing soffice path was accepted")
+	}
+}
+
+func TestTesseractSettings(t *testing.T) {
+	t.Setenv(ConfigEnv, filepath.Join(t.TempDir(), "docs.json"))
+	r, c := Settings(), &Config{}
+	if err := r.Set(c, "engine", "tesseract"); err != nil || c.Engine != EngineTesseract {
+		t.Fatalf("engine tesseract: %v %+v", err, c)
+	}
+	if err := r.Set(c, "tesseract_langs", "tur+eng"); err != nil || c.TesseractLangs != "tur+eng" {
+		t.Fatalf("langs: %v %+v", err, c)
+	}
+	if err := r.Set(c, "tesseract_langs", "eng"); err != nil || c.TesseractLangs != "" {
+		t.Errorf("the default language must be stored as empty: %v %q", err, c.TesseractLangs)
+	}
+	bin := filepath.Join(t.TempDir(), "tesseract")
+	if err := os.WriteFile(bin, nil, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Set(c, "tesseract", bin); err != nil || c.Tesseract != bin {
+		t.Fatalf("path: %v %q", err, c.Tesseract)
+	}
+	if err := r.Set(c, "tesseract", "/no/such/tesseract"); err == nil {
+		t.Error("a missing tesseract path was accepted")
+	}
+	c.TesseractLangs = "tur+eng"
+	c.Completed = true
+	env := c.Env()
+	for k, want := range map[string]string{
+		"GLEANN_DOCLING_ONNX_ENGINE": "tesseract", "GLEANN_TESSERACT_LANGS": "tur+eng", "GLEANN_TESSERACT_BIN": bin,
+	} {
+		if env[k] != want {
+			t.Errorf("%s = %q, want %q", k, env[k], want)
+		}
 	}
 }

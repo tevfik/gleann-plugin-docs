@@ -24,7 +24,7 @@ func TestSaveLoadRoundTrip(t *testing.T) {
 
 func TestValidateRejects(t *testing.T) {
 	useTemp(t)
-	for _, c := range []Config{{Engine: "tesseract"}, {Profile: "klingon"}, {DPI: 10}, {DPI: 9000}} {
+	for _, c := range []Config{{Engine: "klingon"}, {TesseractLangs: "tur eng"}, {TesseractLangs: "-c x"}, {Profile: "klingon"}, {DPI: 10}, {DPI: 9000}} {
 		if err := Save(&c); err == nil {
 			t.Errorf("%+v was accepted", c)
 		}

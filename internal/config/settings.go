@@ -10,6 +10,7 @@ import (
 
 	"github.com/tevfik/gleann-plugin-docs/internal/docparser"
 	"github.com/tevfik/gleann-plugin-docs/internal/indra"
+	"github.com/tevfik/gleann-plugin-docs/internal/tesseract"
 	"github.com/tevfik/gleann/modules/settings"
 )
 
@@ -40,12 +41,29 @@ func Settings() *settings.Registry[Config] {
 					EngineAuto, "auto — layout model + PP-OCR when installed",
 					EnginePaddle, "paddle — layout model + PP-OCR, downloaded when missing",
 					EngineIndra, "indra — Datalab Indra OCR models",
+					EngineTesseract, "tesseract — the external tesseract command (needs it installed)",
 					EngineOff, "off — no ONNX page parser"),
 				Bind: func(c *Config) any { return &c.Engine }},
 			{Key: "ocr_profile", Label: "PP-OCR profile", Type: settings.Select, Group: "Scanned pages", Default: "latin",
 				Help:    "Script of the documents: latin covers Turkish and other European languages.",
 				Options: settings.Opts("latin", "latin", "chinese", "chinese"),
 				Bind:    func(c *Config) any { return &c.Profile }},
+			{Key: "tesseract_langs", Label: "Tesseract languages", Type: settings.Text, Group: "Scanned pages", Default: tesseract.DefaultLangs,
+				Help: "Languages the tesseract engine reads, joined by '+', for example tur+eng. " +
+					"Each needs its tesseract language package; letters, digits and _ only.",
+				Options:   settings.Opts("eng", "eng", "tur+eng", "tur+eng"),
+				VisibleIf: &settings.Cond{Key: "engine", Equals: EngineTesseract},
+				Bind:      func(c *Config) any { return &c.TesseractLangs },
+				Check: func(_ *Config, v any) (any, error) {
+					s := strings.TrimSpace(v.(string))
+					if s == "" || s == tesseract.DefaultLangs {
+						return "", nil // the default is stored as empty
+					}
+					if err := tesseract.ValidLangs(s); err != nil {
+						return nil, err
+					}
+					return s, nil
+				}},
 			{Key: "dpi", Label: "DPI", Type: settings.Number, Group: "Scanned pages", Default: 150,
 				Help: "Resolution PDF pages are rendered at for OCR. Higher reads small print better and is slower.",
 				Min:  settings.F(72), Max: settings.F(600),
@@ -93,6 +111,10 @@ func Settings() *settings.Registry[Config] {
 				func(c *Config) any { return &c.ORTLib }, foundORT),
 			pathField("soffice", "LibreOffice (soffice)", "Converts .doc, .ppt and .xls. Empty = found on PATH.",
 				func(c *Config) any { return &c.SOffice }, foundSoffice),
+			pathField("tesseract", "Tesseract", "The tesseract executable for the tesseract engine. Empty = found on PATH. "+
+				"Read-only over HTTP (it names a program the plugin runs): change it with `gleann-plugin-docs config set tesseract <path>`, "+
+				"in ~/.gleann/docs.json or with GLEANN_TESSERACT_BIN.",
+				func(c *Config) any { return &c.Tesseract }, foundTesseract),
 			pathField("parser_models", "Layout + OCR models", "Directory of the layout and PP-OCR models.",
 				func(c *Config) any { return &c.ParserModels }, func(*Config) string { return docparser.ModelDir() }),
 			pathField("vlm_models", "VLM models", "Directory of the Granite-Docling VLM.",
@@ -119,6 +141,14 @@ func foundSoffice(*Config) string {
 		}
 	}
 	return "not found (needed only for .doc, .ppt and .xls)"
+}
+
+// foundTesseract is the tesseract executable the lookup finds (setting, GLEANN_TESSERACT_BIN, then PATH).
+func foundTesseract(c *Config) string {
+	if p, err := tesseract.Locate(c.Tesseract); err == nil {
+		return p
+	}
+	return "not found (needed only for the tesseract engine; " + tesseract.InstallHint + ")"
 }
 
 // pathField is an optional path in the Paths group that must exist when set;

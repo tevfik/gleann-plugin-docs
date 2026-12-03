@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"image"
 	"image/png"
@@ -16,6 +17,7 @@ import (
 
 	"github.com/tevfik/gleann-plugin-docs/internal/docparser"
 	"github.com/tevfik/gleann-plugin-docs/internal/indra"
+	"github.com/tevfik/gleann-plugin-docs/internal/tesseract"
 )
 
 // pageParser is what the engine needs from an ONNX page parser. Both
@@ -43,6 +45,9 @@ type pageParser interface {
 //	GLEANN_DOCPARSER_OFFLINE=1       never download missing models
 //	GLEANN_DOCLING_ONNX_ENGINE=indra use Datalab's Indra OCR models instead of layout + PP-OCR
 //	GLEANN_INDRA_MODELS              Indra model directory (default ~/.gleann/models/indra)
+//	GLEANN_DOCLING_ONNX_ENGINE=tesseract  read scanned pages and images with the external tesseract command
+//	GLEANN_TESSERACT_LANGS           tesseract languages, e.g. tur+eng (default eng)
+//	GLEANN_TESSERACT_BIN             path of the tesseract executable (default: tesseract on PATH)
 //
 // `gleann-plugin-docs tui` writes the same choices to ~/.gleann/docs.json; variables win over the file.
 const (
@@ -85,6 +90,12 @@ func hybridDPI() int {
 // initHybrid loads the ONNX parser when it is enabled. A failure is logged and
 // leaves the engine without it: text layers, Office files and the VLM keep working.
 func (e *EIFDoclingEngine) initHybrid() {
+	// Tesseract is not an ONNX model: GLEANN_DOCLING_ONNX=0 does not switch it
+	// off, and the engine is the only way it starts.
+	if strings.EqualFold(os.Getenv(envEngine), "tesseract") {
+		e.initTesseract()
+		return
+	}
 	if onnxDisabled() {
 		return
 	}
@@ -147,6 +158,47 @@ func (e *EIFDoclingEngine) initIndra() bool {
 	return true
 }
 
+// initTesseract installs the Tesseract reader. It never fails and never looks
+// for the binary now: a missing executable or a bad language list is reported
+// by every page that needs OCR (see tesseract.ErrUnusable), so the plugin
+// starts and the formats that need no OCR keep working.
+func (e *EIFDoclingEngine) initTesseract() {
+	r := tesseract.New(tesseract.Options{
+		DPI:       hybridDPI(),
+		MaxOutput: MaxMarkdownBytes(),
+		TempDir:   TempDir(),
+	})
+	e.hybrid = r
+	if r.Available() {
+		log.Printf("[docling-tesseract] ready (languages=%s, %d dpi)", r.Langs(), hybridDPI())
+	} else {
+		log.Printf("[docling-tesseract] selected but not usable yet: pages that need OCR will fail until it is fixed (languages=%s)", r.Langs())
+	}
+}
+
+// tesseractReader returns the Tesseract reader when it is the selected engine.
+func (e *EIFDoclingEngine) tesseractReader() *tesseract.Runner {
+	r, _ := e.hybrid.(*tesseract.Runner)
+	return r
+}
+
+// hybridUsable reports whether the page parser can read pages now. The ONNX
+// parsers are usable once loaded; Tesseract also needs its executable.
+func (e *EIFDoclingEngine) hybridUsable() bool {
+	if e.hybrid == nil {
+		return false
+	}
+	if r := e.tesseractReader(); r != nil {
+		return r.Available()
+	}
+	return true
+}
+
+// fatalOCR reports an OCR error that every other page would hit as well (the
+// tesseract executable or language data is missing): the conversion stops with
+// that error instead of skipping page after page.
+func fatalOCR(err error) bool { return errors.Is(err, tesseract.ErrUnusable) }
+
 // canReadScanned reports whether pages without a text layer can be read at all.
 func (e *EIFDoclingEngine) canReadScanned() bool {
 	return e.hybrid != nil || e.vlmUsable()
@@ -186,6 +238,14 @@ func (e *EIFDoclingEngine) convertPage(ctx context.Context, imagePath string) (s
 }
 
 func (e *EIFDoclingEngine) convertPageHybrid(ctx context.Context, imagePath string) (string, error) {
+	// Tesseract reads a PNG file itself: after the same size check as the
+	// decoder path, skip the decode and re-encode of the page.
+	if fr, ok := e.hybrid.(*tesseract.Runner); ok && strings.EqualFold(filepath.Ext(imagePath), ".png") {
+		if err := checkImageFile(imagePath); err != nil {
+			return "", fmt.Errorf("%s: %w", filepath.Base(imagePath), err)
+		}
+		return fr.ParseFile(ctx, imagePath)
+	}
 	img, err := decodeImage(imagePath)
 	if err != nil {
 		return "", err

@@ -46,13 +46,13 @@ The plugin acts as a **document structure expert** — like the AST code indexer
 | `.odt` `.ods` `.odp` `.rtf` | anydoc (in-process with `-tags anydoc`, otherwise the `anydoc` CLI) | `anydoc` on PATH; otherwise 503 |
 | `.xls` | native Go BIFF8 reader (values, cached formula results, ISO dates); LibreOffice only as fallback for files it rejects | nothing |
 | `.doc` `.ppt` | LibreOffice converts to OOXML, then as above | `soffice` (or `GLEANN_SOFFICE`); otherwise a clear error |
-| `.png` `.jpg` `.jpeg` `.tif` `.tiff` `.bmp` `.webp` | page reader (ONNX OCR, or the VLM) | `libonnxruntime` or `GLEANN_DOCLING_VLM=1` |
+| `.png` `.jpg` `.jpeg` `.tif` `.tiff` `.bmp` `.webp` | page reader (ONNX OCR, the VLM, or Tesseract) | `libonnxruntime`, `GLEANN_DOCLING_VLM=1` or the `tesseract` engine |
 | pictures inside `.docx` / `.pptx` | page reader, images smaller than 200 px skipped, at most 40 per file | same |
 
 **Which page reader?** Scanned pages go to the ONNX parser when it is installed (the Granite VLM only when it is missing or `GLEANN_DOCLING_VLM_MAX_PAGES` > 0); see the
 per-page routing above. Measured on a bilingual two-column paper: the ONNX parser reaches ~68 % word recall in ~1 s/page, the VLM 12 % in 12-27 s/page
 (it is weak on dense pages and on Turkish body text), while on clean English scans both read the page well. Set `GLEANN_DOCLING_VLM=0` to keep the
-ONNX parser as the only reader. Not supported: scanned PDFs inside Office files, EMF/WMF/SVG pictures, password-protected files.
+ONNX parser as the only reader. For scanned documents in Turkish and other languages, `engine: "tesseract"` (needs the `tesseract` command; languages in `GLEANN_TESSERACT_LANGS`, e.g. `tur+eng`) reads scanned pages, images and embedded pictures instead; see [ONNX_BACKEND.md](ONNX_BACKEND.md#tesseract-engine-optional). Not supported: scanned PDFs inside Office files, EMF/WMF/SVG pictures, password-protected files.
 
 ---
 
