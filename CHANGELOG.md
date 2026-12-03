@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [1.6.0] — 2026-12-03
+
 ### Security
 - The settings API (`/settings`) no longer changes the paths of programs and libraries the plugin runs or loads:
   `soffice`, `ort_lib` and the new `tesseract` executable are shown read-only, and a PUT that changes one is refused
