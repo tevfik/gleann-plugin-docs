@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Security
+- The settings API (`/settings`) no longer changes the paths of programs and libraries the plugin runs or loads:
+  `soffice`, `ort_lib` and the new `tesseract` executable are shown read-only, and a PUT that changes one is refused
+  with 403 naming `config set`, the config file and the environment variable. They stay editable through
+  `config set`, `~/.gleann/docs.json`, the environment and the local TUI.
+
 ### Added
 - Optional Tesseract OCR engine for scanned pages: `engine: "tesseract"` (or `GLEANN_DOCLING_ONNX_ENGINE=tesseract`)
   reads scanned PDF pages, images and pictures inside Office files with the external `tesseract` command, which
