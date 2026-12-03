@@ -8,6 +8,7 @@ import (
 	"runtime"
 	"sort"
 	"strconv"
+	"strings"
 	"sync"
 
 	ort "github.com/yalue/onnxruntime_go"
@@ -30,6 +31,12 @@ func ortLibGlobs() []string {
 		return []string{"libonnxruntime*.dylib"}
 	}
 	return []string{"libonnxruntime.so", "libonnxruntime.so.*"}
+}
+
+// ortTempName reports a half-written file (an aborted install), never a library.
+func ortTempName(path string) bool {
+	b := filepath.Base(path)
+	return strings.HasPrefix(b, ".") || strings.HasSuffix(b, ".part") || strings.HasSuffix(b, ".tmp")
 }
 
 // MinORTMinor is the oldest ONNX Runtime 1.x the bindings load:
@@ -90,6 +97,9 @@ func FindORTLibrary() (string, error) {
 			matches, _ := filepath.Glob(filepath.Join(dir, g))
 			sort.Strings(matches)
 			for i := len(matches) - 1; i >= 0; i-- {
+				if ortTempName(matches[i]) {
+					continue
+				}
 				if ortTooOld(matches[i]) {
 					if tooOld == "" {
 						tooOld = matches[i]
