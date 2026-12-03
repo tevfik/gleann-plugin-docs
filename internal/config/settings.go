@@ -111,9 +111,7 @@ func Settings() *settings.Registry[Config] {
 				func(c *Config) any { return &c.ORTLib }, foundORT),
 			pathField("soffice", "LibreOffice (soffice)", "Converts .doc, .ppt and .xls. Empty = found on PATH.",
 				func(c *Config) any { return &c.SOffice }, foundSoffice),
-			pathField("tesseract", "Tesseract", "The tesseract executable for the tesseract engine. Empty = found on PATH. "+
-				"Read-only over HTTP (it names a program the plugin runs): change it with `gleann-plugin-docs config set tesseract <path>`, "+
-				"in ~/.gleann/docs.json or with GLEANN_TESSERACT_BIN.",
+			pathField("tesseract", "Tesseract", "The tesseract executable for the tesseract engine. Empty = found on PATH.",
 				func(c *Config) any { return &c.Tesseract }, foundTesseract),
 			pathField("parser_models", "Layout + OCR models", "Directory of the layout and PP-OCR models.",
 				func(c *Config) any { return &c.ParserModels }, func(*Config) string { return docparser.ModelDir() }),
@@ -154,6 +152,9 @@ func foundTesseract(c *Config) string {
 // pathField is an optional path in the Paths group that must exist when set;
 // found describes what an empty value resolves to.
 func pathField(key, label, help string, bind func(*Config) any, found func(*Config) string) settings.Field[Config] {
+	if env, ok := LocalOnly[key]; ok {
+		help += fmt.Sprintf(localOnlyHelp, key, env)
+	}
 	return settings.Field[Config]{Key: key, Label: label, Type: settings.Path, Group: "Paths", Help: help, Bind: bind, Placeholder: found,
 		Check: func(_ *Config, v any) (any, error) {
 			p := v.(string)
