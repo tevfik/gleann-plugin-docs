@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"flag"
@@ -20,6 +21,7 @@ import (
 	"github.com/tevfik/gleann-plugin-docs/internal/indra"
 	"github.com/tevfik/gleann-plugin-docs/internal/parser"
 	"github.com/tevfik/gleann-plugin-docs/internal/tui"
+	"github.com/tevfik/gleann/modules/settings"
 )
 
 func main() {
@@ -430,6 +432,7 @@ func runModels(args []string) int {
 
 	var specs []docparser.ModelSpec
 	var err error
+	needORT := true
 	if isIndra {
 		specs = indra.Models()
 		if action == "download" {
@@ -442,6 +445,17 @@ func runModels(args []string) int {
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "error: %v\n", err)
 			return 2
+		}
+		// With remote inference configured, stages that run on the server need
+		// neither their .onnx files nor, when all three do, the ONNX Runtime.
+		if remote := config.Load().RemoteStages(); len(remote) > 0 && !strings.EqualFold(*profile, "all") {
+			if p, perr := docparser.ProfileByName(*profile); perr == nil {
+				specs = docparser.StageModelsFor(p, remote)
+				needORT = docparser.NeedsONNXRuntimeFor(remote)
+				if !needORT {
+					fmt.Println("every stage runs on the inference server: no ONNX Runtime is needed, only the character list")
+				}
+			}
 		}
 	}
 
@@ -456,7 +470,7 @@ func runModels(args []string) int {
 		}
 	case "verify":
 		bad := 0
-		if !isVLM {
+		if !isVLM && needORT {
 			if p, err := docparser.FindORTLibrary(); err != nil {
 				fmt.Printf("FAIL onnxruntime: %v\n", err)
 				bad++
@@ -476,7 +490,7 @@ func runModels(args []string) int {
 			return 1
 		}
 	case "download":
-		if !isVLM {
+		if !isVLM && needORT {
 			// The ONNX models are useless without the runtime library.
 			if code := installORTRuntime(); code != 0 {
 				return code
@@ -552,15 +566,30 @@ func isTerminal(f *os.File) bool {
 func runConfig(args []string) int {
 	cfg := config.Load()
 	if len(args) == 0 || args[0] == "show" {
-		out, _ := json.MarshalIndent(cfg, "", "  ")
+		out, _ := json.MarshalIndent(cfg, "", "  ") // the key is shown as ******
 		fmt.Printf("%s\n%s\n", config.Path(), out)
 		return 0
 	}
 	if args[0] != "set" || len(args) != 3 {
-		fmt.Fprintln(os.Stderr, "usage: gleann-plugin-docs config [show | set <engine|ocr_profile|tesseract_langs|tesseract|dpi|vlm|deep_tables|indra_license_accepted> <value>]")
+		fmt.Fprintln(os.Stderr, "usage: gleann-plugin-docs config [show | set <key> <value>]\n"+
+			"keys: engine ocr_profile tesseract_langs tesseract dpi vlm deep_tables indra_license_accepted and the infer_* settings (see `config show`);\n"+
+			"for infer_token give - as the value to read the key from standard input, so it stays out of the process list and shell history")
 		return 2
 	}
 	key, val := args[1], args[2]
+	secret := false
+	if f, ok := config.Settings().Field(key); ok && f.Type == settings.Secret {
+		secret = true
+		if val == "-" {
+			line, err := bufio.NewReader(os.Stdin).ReadString('\n')
+			if err != nil && line == "" {
+				fmt.Fprintln(os.Stderr, "error: no key on standard input")
+				return 2
+			}
+			val = strings.TrimRight(line, "\r\n")
+		}
+	}
+	before := *cfg
 	if key == "indra_license_accepted" { // not a web setting: accepted here or in the TUI
 		v := strings.ToLower(val)
 		cfg.IndraLicenseAccepted = v == "1" || v == "true" || v == "on" || v == "yes"
@@ -581,6 +610,15 @@ func runConfig(args []string) int {
 		fmt.Fprintf(os.Stderr, "error: %v\n", err)
 		return 2
 	}
+	if secret {
+		val = "(set)"
+		if cfg.InferToken == "" {
+			val = "(not set)"
+		}
+	}
 	fmt.Printf("%s = %s\n", key, val)
+	if n := config.KeyDropNotice(&before, cfg); n != "" {
+		fmt.Println(n)
+	}
 	return 0
 }

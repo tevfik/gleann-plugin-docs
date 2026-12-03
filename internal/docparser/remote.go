@@ -1,0 +1,593 @@
+package docparser
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"sync"
+	"time"
+	"unicode"
+
+	"github.com/tevfik/gleann-plugin-docs/internal/oip"
+)
+
+// The stages that can run on a remote inference server.
+const (
+	StageLayout = "layout"
+	StageDet    = "det"
+	StageRec    = "rec"
+)
+
+// Stages lists them in the order they are probed.
+var Stages = []string{StageLayout, StageDet, StageRec}
+
+// ErrInferUnavailable marks a failure of the remote server that every later
+// page would hit as well; the engine stops the conversion with it.
+var ErrInferUnavailable = oip.ErrInferUnavailable
+
+const (
+	probeTimeout    = 5 * time.Second
+	minReprobe      = 5 * time.Second
+	reprobeInterval = 30 * time.Second
+)
+
+// RemoteConfig names the models that run remotely. A stage with an empty model
+// stays on the local ONNX Runtime.
+type RemoteConfig struct {
+	Client           *oip.Client
+	Layout, Det, Rec string // "name" or "name@version"
+
+	// Test hooks.
+	Tick    <-chan time.Time // background probe trigger (default: every 30 s)
+	Now     func() time.Time
+	OnProbe func(error)
+}
+
+// Remote is the set of remote stages of one parser: their model names, the
+// tensor names found by the last probe, and whether the server is usable. It
+// keeps the answer to "is the server ready" so that a page that needs a stage
+// fails at once, without a request, while the server is down.
+type Remote struct {
+	client  *oip.Client
+	refs    map[string]oip.ModelRef
+	tick    <-chan time.Time
+	now     func() time.Time
+	onProbe func(error)
+
+	pm chan struct{} // one probe at a time (a token held while probing)
+
+	mu         sync.Mutex
+	ready      bool
+	kind       string // category of the last failure, "" while ready
+	detail     string // operator-facing text of the last failure
+	checked    time.Time
+	probed     bool
+	names      map[string][2]string // stage -> input, output tensor name
+	recClasses int
+
+	done     chan struct{}
+	stopOnce sync.Once
+	started  bool
+}
+
+// NewRemote validates the model names. It does not contact the server.
+func NewRemote(cfg RemoteConfig) (*Remote, error) {
+	if cfg.Client == nil {
+		return nil, errors.New("a remote stage needs a client")
+	}
+	r := &Remote{
+		client: cfg.Client, refs: map[string]oip.ModelRef{}, names: map[string][2]string{},
+		tick: cfg.Tick, now: cfg.Now, onProbe: cfg.OnProbe, done: make(chan struct{}), pm: make(chan struct{}, 1),
+	}
+	if r.now == nil {
+		r.now = time.Now
+	}
+	for stage, name := range map[string]string{StageLayout: cfg.Layout, StageDet: cfg.Det, StageRec: cfg.Rec} {
+		if name == "" {
+			continue
+		}
+		ref, err := oip.ParseModelRef(name)
+		if err != nil {
+			return nil, fmt.Errorf("%s stage: %w", stage, err)
+		}
+		r.refs[stage] = ref
+	}
+	if len(r.refs) == 0 {
+		return nil, errors.New("no stage runs remotely")
+	}
+	return r, nil
+}
+
+// has reports whether the stage runs remotely. It is safe on a nil Remote.
+func (r *Remote) has(stage string) bool {
+	if r == nil {
+		return false
+	}
+	_, ok := r.refs[stage]
+	return ok
+}
+
+// Has is the exported form of has.
+func (r *Remote) Has(stage string) bool { return r.has(stage) }
+
+// AllRemote reports whether no stage needs a local model or ONNX Runtime.
+func (r *Remote) AllRemote() bool {
+	return r != nil && len(r.refs) == len(Stages)
+}
+
+// Model returns the model name of a remote stage.
+func (r *Remote) Model(stage string) string {
+	if r == nil {
+		return ""
+	}
+	return r.refs[stage].String()
+}
+
+// Host is host:port of the server.
+func (r *Remote) Host() string { return r.client.Host() }
+
+func (r *Remote) workers() int { return r.client.MaxInflight() }
+
+func (r *Remote) setRecClasses(n int) {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	r.recClasses = n
+	r.mu.Unlock()
+}
+
+// Close stops the background probe and drops idle connections.
+func (r *Remote) Close() {
+	if r == nil {
+		return
+	}
+	r.stopOnce.Do(func() { close(r.done) })
+	r.client.Close()
+}
+
+// Start begins the background probe that retries every 30 s while the server
+// is not ready. It returns at once; Close stops it.
+func (r *Remote) Start() {
+	r.mu.Lock()
+	if r.started {
+		r.mu.Unlock()
+		return
+	}
+	r.started = true
+	r.mu.Unlock()
+	tick := r.tick
+	var stop func() bool
+	if tick == nil {
+		t := time.NewTicker(reprobeInterval)
+		tick, stop = t.C, func() bool { t.Stop(); return true }
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() {
+		defer cancel()
+		if stop != nil {
+			defer stop()
+		}
+		for {
+			select {
+			case <-r.done:
+				return
+			case <-tick:
+				r.mu.Lock()
+				ready := r.ready
+				r.mu.Unlock()
+				if !ready {
+					_ = r.Probe(ctx)
+				}
+			}
+		}
+	}()
+	go func() { // a probe in flight ends with Close
+		<-r.done
+		cancel()
+	}()
+}
+
+// Probe checks the server and every remote stage's model against what the
+// plugin sends and expects, and records the result. The whole probe is bounded
+// by 5 s.
+func (r *Remote) Probe(ctx context.Context) error {
+	return r.probeSince(ctx, time.Time{})
+}
+
+// probeSince probes unless another probe finished after since while this one
+// waited its turn: then that result stands, so a burst of callers on a dead
+// server costs one probe, not one each. A caller that stops waiting gets its
+// own context error.
+func (r *Remote) probeSince(ctx context.Context, since time.Time) error {
+	select {
+	case r.pm <- struct{}{}:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	defer func() { <-r.pm }()
+	if !since.IsZero() {
+		r.mu.Lock()
+		ready, probed, checked, kind, detail := r.ready, r.probed, r.checked, r.kind, r.detail
+		r.mu.Unlock()
+		if probed && checked.After(since) {
+			if ready {
+				return nil
+			}
+			return oip.Unavailable(kind, "%s", detail)
+		}
+	}
+	parent := ctx
+	ctx, cancel := context.WithTimeout(parent, probeTimeout)
+	defer cancel()
+	names, err := r.probe(ctx)
+	if err != nil {
+		if perr := parent.Err(); perr != nil {
+			return perr // the caller went away: nothing was learnt about the server
+		}
+		if errors.Is(err, context.DeadlineExceeded) {
+			err = oip.Unavailable("timeout", "the probe took longer than %s", probeTimeout)
+		}
+	}
+	r.mu.Lock()
+	r.probed = true
+	r.checked = r.now()
+	if err != nil {
+		r.ready, r.kind, r.detail = false, kindOf(err), clean(oip.Detail(err), 400)
+	} else {
+		r.ready, r.kind, r.detail, r.names = true, "", "", names
+	}
+	r.mu.Unlock()
+	if r.onProbe != nil {
+		r.onProbe(err)
+	}
+	return err
+}
+
+func kindOf(err error) string {
+	if k := oip.Kind(err); k != "" {
+		return k
+	}
+	return "not ready"
+}
+
+func (r *Remote) probe(ctx context.Context) (map[string][2]string, error) {
+	if err := r.client.Ready(ctx); err != nil {
+		return nil, err
+	}
+	r.mu.Lock()
+	classes := r.recClasses
+	r.mu.Unlock()
+	names := map[string][2]string{}
+	for _, stage := range Stages {
+		ref, ok := r.refs[stage]
+		if !ok {
+			continue
+		}
+		if err := r.client.ModelReady(ctx, ref); err != nil {
+			return nil, err
+		}
+		md, err := r.client.ModelMetadata(ctx, ref)
+		if err != nil {
+			return nil, err
+		}
+		in, out, err := validateStage(stage, ref, md, classes)
+		if err != nil {
+			return nil, oip.Unavailable("model mismatch", "%v", err)
+		}
+		names[stage] = [2]string{in, out}
+	}
+	return names, nil
+}
+
+// gate returns nil when the server is usable. When it is not, it probes again
+// if the last check is at least 5 s old, so a server that came back is used at
+// the next page, and otherwise fails at once.
+func (r *Remote) gate(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	r.mu.Lock()
+	ready, last, kind, detail, probed := r.ready, r.checked, r.kind, r.detail, r.probed
+	r.mu.Unlock()
+	if ready {
+		return nil
+	}
+	if !probed || r.now().Sub(last) >= minReprobe {
+		if !probed {
+			last = time.Unix(0, 1) // any finished probe is newer
+		}
+		if err := r.probeSince(ctx, last); err == nil {
+			return nil
+		} else if perr := ctx.Err(); perr != nil {
+			return perr
+		}
+		r.mu.Lock()
+		kind, detail = r.kind, r.detail
+		r.mu.Unlock()
+	}
+	if kind == "" {
+		kind, detail = "not ready", "the remote inference server has not been probed yet"
+	}
+	return oip.Unavailable(kind, "%s", detail)
+}
+
+// markDown records that a call found the server unusable; the next calls fail
+// fast until a probe succeeds.
+func (r *Remote) markDown(err error) {
+	r.mu.Lock()
+	r.ready, r.kind, r.detail = false, kindOf(err), clean(oip.Detail(err), 400)
+	r.checked = r.now()
+	r.mu.Unlock()
+}
+
+// infer runs one call of a stage through the gate. A failure that means the
+// server is unusable opens the circuit; a failure of one call does not.
+func (r *Remote) infer(ctx context.Context, stage string, in func(inName string) []oip.Tensor, outputs func(outName string) []oip.OutputSpec) ([]oip.Tensor, error) {
+	if err := r.gate(ctx); err != nil {
+		return nil, err
+	}
+	r.mu.Lock()
+	names := r.names[stage]
+	r.mu.Unlock()
+	res, err := r.client.Infer(ctx, r.refs[stage], in(names[0]), outputs(names[1]))
+	if err != nil && errors.Is(err, oip.ErrInferUnavailable) {
+		r.markDown(err)
+	}
+	return res, err
+}
+
+// RemoteStatus is what /health reports. It never holds the address, the key or
+// text from the server.
+type RemoteStatus struct {
+	Ready      bool
+	Probed     bool
+	Reason     string // category of the failure, "" while ready
+	Stages     map[string]string
+	CheckedAgo time.Duration
+}
+
+// Status returns the cached state; it never contacts the server.
+func (r *Remote) Status() RemoteStatus {
+	st := RemoteStatus{Stages: map[string]string{}}
+	if r == nil {
+		return st
+	}
+	for _, s := range Stages {
+		st.Stages[s] = "local"
+		if r.has(s) {
+			st.Stages[s] = "remote"
+		}
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	st.Ready, st.Probed, st.Reason = r.ready, r.probed, r.kind
+	if r.probed {
+		st.CheckedAgo = r.now().Sub(r.checked)
+	} else {
+		st.Reason = "not probed yet"
+	}
+	return st
+}
+
+// Detail is the operator-facing text of the last failure ("" while ready),
+// for logs and the settings screen. It holds no key; it may name the model.
+func (r *Remote) Detail() string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.detail
+}
+
+// clean makes server-derived text safe to print: one line, no control
+// characters, at most n bytes.
+func clean(s string, n int) string {
+	s = strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return ' '
+		}
+		return r
+	}, s)
+	s = strings.Join(strings.Fields(s), " ")
+	if len(s) > n {
+		s = strings.ToValidUTF8(s[:n], "") + "..."
+	}
+	return s
+}
+
+func shapeText(s []int64) string {
+	parts := make([]string, len(s))
+	for i, d := range s {
+		parts[i] = fmt.Sprint(d)
+	}
+	return "[" + strings.Join(parts, ",") + "]"
+}
+
+// dimOK reports whether a declared dimension fits: -1 means variable and fits anything.
+func dimOK(got, want int64) bool { return got == -1 || got == want }
+
+// batchOK accepts a variable or a unit batch dimension.
+func batchOK(got int64) bool { return got == -1 || got == 1 }
+
+// validateStage checks the model's declared tensors against what the plugin
+// sends and expects, and returns the input and output tensor names to use.
+// Every message names the stage's model, the tensor, what the server declares
+// and what is needed.
+func validateStage(stage string, ref oip.ModelRef, md *oip.Metadata, recClasses int) (inName, outName string, err error) {
+	model := fmt.Sprintf("remote model %q", clean(ref.String(), 128))
+	tensor := func(kind string, t oip.TensorMeta) string {
+		return fmt.Sprintf("%s: %s %q", model, kind, clean(t.Name, 128))
+	}
+	fp32 := func(kind string, t oip.TensorMeta) error {
+		if t.Datatype != "FP32" {
+			return fmt.Errorf("%s has datatype %s, the plugin needs FP32", tensor(kind, t), clean(t.Datatype, 16))
+		}
+		return nil
+	}
+	mismatch := func(kind string, t oip.TensorMeta, want string) error {
+		return fmt.Errorf("%s is %s, expected %s", tensor(kind, t), shapeText(t.Shape), want)
+	}
+
+	if stage == StageLayout {
+		if len(md.Inputs) != 1 || md.Inputs[0].Name != "image" {
+			return "", "", fmt.Errorf("%s: expected one input named \"image\"", model)
+		}
+		in := md.Inputs[0]
+		if err := fp32("input", in); err != nil {
+			return "", "", err
+		}
+		if len(in.Shape) != 4 || !batchOK(in.Shape[0]) || in.Shape[1] != 3 || !dimOK(in.Shape[2], layoutInH) || !dimOK(in.Shape[3], layoutInW) {
+			return "", "", mismatch("input", in, fmt.Sprintf("[1,3,%d,%d]", layoutInH, layoutInW))
+		}
+		have := map[string]oip.TensorMeta{}
+		for _, o := range md.Outputs {
+			have[o.Name] = o
+		}
+		for i, name := range layoutOutputs {
+			o, ok := have[name]
+			if !ok {
+				return "", "", fmt.Errorf("%s: output %q is missing; the plugin needs %s", model, name, strings.Join(layoutOutputs, ", "))
+			}
+			if err := fp32("output", o); err != nil {
+				return "", "", err
+			}
+			cells, width := int64(layoutCells(i%4)), int64(layoutClsN)
+			if i >= 4 {
+				width = 4 * layoutBins
+			}
+			if len(o.Shape) != 3 || !batchOK(o.Shape[0]) || !dimOK(o.Shape[1], cells) || o.Shape[2] != width {
+				return "", "", mismatch("output", o, fmt.Sprintf("[1,%d,%d]", cells, width))
+			}
+		}
+		return "image", "", nil
+	}
+
+	if len(md.Inputs) != 1 || len(md.Outputs) != 1 {
+		return "", "", fmt.Errorf("%s has %d inputs and %d outputs; the plugin needs a model with one of each", model, len(md.Inputs), len(md.Outputs))
+	}
+	in, out := md.Inputs[0], md.Outputs[0]
+	if err := fp32("input", in); err != nil {
+		return "", "", err
+	}
+	if err := fp32("output", out); err != nil {
+		return "", "", err
+	}
+	fixed := func(what string) error {
+		return fmt.Errorf("%s: input %q is %s; this plugin sends variable %s, and fixed-shape models are not supported yet",
+			model, clean(in.Name, 128), shapeText(in.Shape), what)
+	}
+	switch stage {
+	case StageDet:
+		if len(in.Shape) != 4 || !batchOK(in.Shape[0]) || in.Shape[1] != 3 {
+			return "", "", mismatch("input", in, "[1,3,-1,-1]")
+		}
+		if in.Shape[2] >= 0 || in.Shape[3] >= 0 {
+			return "", "", fixed("image sizes")
+		}
+		if len(out.Shape) != 4 || !batchOK(out.Shape[0]) || !dimOK(out.Shape[1], 1) {
+			return "", "", mismatch("output", out, "[1,1,-1,-1]")
+		}
+	case StageRec:
+		if len(in.Shape) != 4 || !batchOK(in.Shape[0]) || in.Shape[1] != 3 || !dimOK(in.Shape[2], recHeight) {
+			return "", "", mismatch("input", in, fmt.Sprintf("[1,3,%d,-1]", recHeight))
+		}
+		if in.Shape[3] >= 0 {
+			return "", "", fixed("line widths")
+		}
+		if len(out.Shape) != 3 || !batchOK(out.Shape[0]) {
+			return "", "", mismatch("output", out, fmt.Sprintf("[1,-1,%d]", recClasses))
+		}
+		if recClasses > 0 && !dimOK(out.Shape[2], int64(recClasses)) {
+			return "", "", fmt.Errorf("%s: output %q is %s, the character list needs %d classes",
+				model, clean(out.Name, 128), shapeText(out.Shape), recClasses)
+		}
+	}
+	return clean(in.Name, 128), clean(out.Name, 128), nil
+}
+
+// layoutCells is the number of grid cells of feature level lvl.
+func layoutCells(lvl int) int {
+	s := layoutStrides[lvl]
+	return ((layoutInH + s - 1) / s) * ((layoutInW + s - 1) / s)
+}
+
+// --- runners -------------------------------------------------------------
+
+type remoteLayout struct{ r *Remote }
+
+func (l *remoteLayout) Close() error { return nil } // the Parser closes the Remote
+
+func (l *remoteLayout) Run(ctx context.Context, chw []float32) (scores, regs [4][]float32, err error) {
+	res, err := l.r.infer(ctx, StageLayout,
+		func(string) []oip.Tensor {
+			return []oip.Tensor{{Name: "image", Shape: []int{1, 3, layoutInH, layoutInW}, Data: chw}}
+		},
+		func(string) []oip.OutputSpec {
+			specs := make([]oip.OutputSpec, len(layoutOutputs))
+			for i, name := range layoutOutputs {
+				n := layoutCells(i%4) * layoutClsN
+				if i >= 4 {
+					n = layoutCells(i%4) * 4 * layoutBins
+				}
+				specs[i] = oip.OutputSpec{Name: name, MaxElements: n}
+			}
+			return specs
+		})
+	if err != nil {
+		return scores, regs, fmt.Errorf("layout inference: %w", err)
+	}
+	for i := 0; i < 4; i++ {
+		s, r := res[i], res[4+i]
+		if len(s.Data) != layoutCells(i)*layoutClsN || len(r.Data) != layoutCells(i)*4*layoutBins {
+			return scores, regs, fmt.Errorf("layout inference: %w: level %d has shapes %v and %v", oip.ErrBadResponse, i, s.Shape, r.Shape)
+		}
+		scores[i], regs[i] = s.Data, r.Data
+	}
+	return scores, regs, nil
+}
+
+type remoteDet struct{ r *Remote }
+
+func (d *remoteDet) Close() error { return nil }
+
+func (d *remoteDet) Run(ctx context.Context, data []float32, h, w int) ([]float32, int, int, error) {
+	res, err := d.r.infer(ctx, StageDet,
+		func(in string) []oip.Tensor {
+			return []oip.Tensor{{Name: in, Shape: []int{1, 3, h, w}, Data: data}}
+		},
+		func(out string) []oip.OutputSpec { return []oip.OutputSpec{{Name: out, MaxElements: h * w}} })
+	if err != nil {
+		return nil, 0, 0, fmt.Errorf("text detection: %w", err)
+	}
+	s := res[0].Shape
+	if len(s) != 4 || s[0] != 1 || s[1] != 1 || s[2] != h || s[3] != w {
+		return nil, 0, 0, fmt.Errorf("text detection: %w: the map is %v for a %dx%d image", oip.ErrBadResponse, s, h, w)
+	}
+	return res[0].Data, h, w, nil
+}
+
+type remoteRec struct{ r *Remote }
+
+func (c *remoteRec) Close() error { return nil }
+
+func (c *remoteRec) Run(ctx context.Context, data []float32, n, w int) ([]float32, int, int, error) {
+	c.r.mu.Lock()
+	classes := c.r.recClasses
+	c.r.mu.Unlock()
+	res, err := c.r.infer(ctx, StageRec,
+		func(in string) []oip.Tensor {
+			return []oip.Tensor{{Name: in, Shape: []int{n, 3, recHeight, w}, Data: data}}
+		},
+		func(out string) []oip.OutputSpec {
+			// At most one time step per input column.
+			return []oip.OutputSpec{{Name: out, MaxElements: n * w * max(classes, 1)}}
+		})
+	if err != nil {
+		return nil, 0, 0, fmt.Errorf("text recognition: %w", err)
+	}
+	s := res[0].Shape
+	if len(s) != 3 || s[0] != n || s[1] < 1 || s[1] > w || (classes > 0 && s[2] != classes) {
+		return nil, 0, 0, fmt.Errorf("text recognition: %w: the output is %v for %d lines of width %d and %d classes", oip.ErrBadResponse, s, n, w, classes)
+	}
+	return res[0].Data, s[1], s[2], nil
+}

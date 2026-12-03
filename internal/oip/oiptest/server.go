@@ -1,0 +1,253 @@
+// Package oiptest is a fake Open Inference Protocol (KServe V2) server for
+// tests: deterministic models served over httptest, with hooks to inject
+// failures and a record of every request.
+package oiptest
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+
+	"github.com/tevfik/gleann-plugin-docs/internal/oip"
+)
+
+// Model is one served model.
+type Model struct {
+	Inputs, Outputs []oip.TensorMeta
+	// Infer answers a request. A non-nil error becomes HTTP 400 with its text.
+	Infer func(in map[string]oip.Tensor) ([]oip.Tensor, error)
+}
+
+// Request is one request the server saw.
+type Request struct {
+	Method, Path string
+	Header       http.Header
+}
+
+// Server is the fake. Configure it before the first request; the exported
+// atomics and Intercept may change at any time.
+type Server struct {
+	*httptest.Server
+
+	// Models by "name" or "name@version" (the path /v2/models/name/versions/version).
+	Models map[string]*Model
+	// NotReady makes /v2/health/ready answer 503.
+	NotReady atomic.Bool
+	// NoModelReady makes /v2/models/{n}/ready answer 404 (an older server).
+	NoModelReady atomic.Bool
+	// Intercept, when set, sees every request first; returning true means it answered.
+	Intercept func(w http.ResponseWriter, r *http.Request) bool
+
+	mu   sync.Mutex
+	reqs []Request
+	gone map[string]bool
+}
+
+// Unload makes the server answer 404 for every endpoint of the named models
+// ("name" or "name@version"), as a server does after a model is unloaded or a
+// rollout replaces it, while /v2/health/ready stays 200. Reload undoes it.
+func (s *Server) Unload(names ...string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.gone == nil {
+		s.gone = map[string]bool{}
+	}
+	for _, n := range names {
+		s.gone[n] = true
+	}
+}
+
+// Reload serves the named models again.
+func (s *Server) Reload(names ...string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, n := range names {
+		delete(s.gone, n)
+	}
+}
+
+func (s *Server) isGone(key string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.gone[key]
+}
+
+// New starts a server for models; it is closed with the test.
+func New(t interface {
+	Cleanup(func())
+	Helper()
+}, models map[string]*Model) *Server {
+	t.Helper()
+	s := &Server{Models: models}
+	s.Server = httptest.NewServer(http.HandlerFunc(s.serve))
+	t.Cleanup(s.Close)
+	return s
+}
+
+// Requests returns a copy of the request log.
+func (s *Server) Requests() []Request {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]Request(nil), s.reqs...)
+}
+
+// Count is the number of requests whose "METHOD path" ends with suffix.
+func (s *Server) Count(method, suffix string) int {
+	n := 0
+	for _, r := range s.Requests() {
+		if r.Method == method && strings.HasSuffix(r.Path, suffix) {
+			n++
+		}
+	}
+	return n
+}
+
+// Infers is the number of inference calls so far.
+func (s *Server) Infers() int { return s.Count(http.MethodPost, "/infer") }
+
+func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
+	s.mu.Lock()
+	s.reqs = append(s.reqs, Request{Method: r.Method, Path: r.URL.Path, Header: r.Header.Clone()})
+	s.mu.Unlock()
+	if s.Intercept != nil && s.Intercept(w, r) {
+		return
+	}
+	p := r.URL.Path
+	switch {
+	case p == "/v2" || p == "/v2/":
+		writeJSON(w, 200, map[string]any{"name": "oiptest", "version": "0", "extensions": []string{}})
+		return
+	case p == "/v2/health/live":
+		w.WriteHeader(200)
+		return
+	case p == "/v2/health/ready":
+		if s.NotReady.Load() {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		w.WriteHeader(200)
+		return
+	case !strings.HasPrefix(p, "/v2/models/"):
+		http.NotFound(w, r)
+		return
+	}
+	rest := strings.TrimPrefix(p, "/v2/models/")
+	parts := strings.Split(rest, "/")
+	key := parts[0]
+	parts = parts[1:]
+	if len(parts) >= 2 && parts[0] == "versions" {
+		key += "@" + parts[1]
+		parts = parts[2:]
+	}
+	m := s.Models[key]
+	if s.isGone(key) {
+		m = nil
+	}
+	if m == nil {
+		writeJSON(w, 404, map[string]any{"error": fmt.Sprintf("model %s not found", key)})
+		return
+	}
+	switch {
+	case len(parts) == 0 && r.Method == http.MethodGet:
+		writeJSON(w, 200, map[string]any{"name": parts0(key), "platform": "onnxruntime_onnx", "inputs": m.Inputs, "outputs": m.Outputs})
+	case len(parts) == 1 && parts[0] == "ready":
+		if s.NoModelReady.Load() {
+			http.NotFound(w, r)
+			return
+		}
+		w.WriteHeader(200)
+	case len(parts) == 1 && parts[0] == "infer" && r.Method == http.MethodPost:
+		s.infer(w, r, m)
+	default:
+		http.NotFound(w, r)
+	}
+}
+
+func parts0(key string) string { n, _, _ := strings.Cut(key, "@"); return n }
+
+func (s *Server) infer(w http.ResponseWriter, r *http.Request, m *Model) {
+	var req struct {
+		Inputs []struct {
+			Name     string    `json:"name"`
+			Shape    []int     `json:"shape"`
+			Datatype string    `json:"datatype"`
+			Data     []float32 `json:"data"`
+		} `json:"inputs"`
+		Outputs []struct {
+			Name string `json:"name"`
+		} `json:"outputs"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, 400, map[string]any{"error": "bad request: " + err.Error()})
+		return
+	}
+	in := map[string]oip.Tensor{}
+	for _, t := range req.Inputs {
+		if t.Datatype != "FP32" {
+			writeJSON(w, 400, map[string]any{"error": "only FP32"})
+			return
+		}
+		n := 1
+		for _, d := range t.Shape {
+			n *= d
+		}
+		if n != len(t.Data) {
+			writeJSON(w, 400, map[string]any{"error": "shape does not match data"})
+			return
+		}
+		in[t.Name] = oip.Tensor{Name: t.Name, Shape: t.Shape, Data: t.Data}
+	}
+	outs, err := m.Infer(in)
+	if err != nil {
+		writeJSON(w, 400, map[string]any{"error": err.Error()})
+		return
+	}
+	want := map[string]bool{}
+	for _, o := range req.Outputs {
+		want[o.Name] = true
+	}
+	var b strings.Builder
+	b.WriteString(`{"model_name":"fake","outputs":[`)
+	first := true
+	for _, t := range outs {
+		if len(want) > 0 && !want[t.Name] {
+			continue
+		}
+		if !first {
+			b.WriteByte(',')
+		}
+		first = false
+		name, _ := json.Marshal(t.Name)
+		b.WriteString(`{"name":` + string(name) + `,"datatype":"FP32","shape":[`)
+		for i, d := range t.Shape {
+			if i > 0 {
+				b.WriteByte(',')
+			}
+			b.WriteString(strconv.Itoa(d))
+		}
+		b.WriteString(`],"data":[`)
+		buf := make([]byte, 0, 16)
+		for i, v := range t.Data {
+			if i > 0 {
+				b.WriteByte(',')
+			}
+			buf = strconv.AppendFloat(buf[:0], float64(v), 'g', -1, 32)
+			b.Write(buf)
+		}
+		b.WriteString(`]}`)
+	}
+	b.WriteString(`]}`)
+	w.Header().Set("Content-Type", "application/json")
+	_, _ = w.Write([]byte(b.String()))
+}
+
+func writeJSON(w http.ResponseWriter, code int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(code)
+	_ = json.NewEncoder(w).Encode(v)
+}

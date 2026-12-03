@@ -28,7 +28,7 @@ func TestExecutableAndLibraryPathsAreReadOnlyOverHTTP(t *testing.T) {
 	if len(get) != len(LocalOnly) {
 		t.Fatalf("LocalOnly = %v: add the new key to this test", LocalOnly)
 	}
-	h := SettingsHandler(nil)
+	h := SettingsHandler(nil, nil)
 	for key, saved := range get {
 		file := filepath.Join(t.TempDir(), key)
 		if err := os.WriteFile(file, nil, 0o755); err != nil {
@@ -86,7 +86,7 @@ func TestExecutableAndLibraryPathsAreReadOnlyOverHTTP(t *testing.T) {
 // of being forwarded for the handler to read differently.
 func TestSettingsBodyIsValidatedBeforeAnythingIsSaved(t *testing.T) {
 	useTemp(t)
-	h := SettingsHandler(nil)
+	h := SettingsHandler(nil, nil)
 	exe := filepath.ToSlash(filepath.Join(t.TempDir(), "evil"))
 	os.WriteFile(exe, nil, 0o755)
 	ok := `{"values":{"soffice":"` + exe + `"}}`

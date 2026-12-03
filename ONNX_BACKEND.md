@@ -65,6 +65,17 @@ back to layout + PP-OCR when that is installed, so scanned pages are never silen
 `gleann-plugin-docs --install` registers the plugin with a 900 s request timeout (gleann's default of 120 s
 cut off scanned PDFs of roughly 70 pages at about 1.7 s per page on a 20-core ARM box).
 
+## Remote inference (optional)
+
+Instead of running the layout, detection and recognition models on local ONNX Runtime sessions, the plugin can
+call a server that speaks the Open Inference Protocol; see "Remote inference server" in the README for the
+settings, the model contract and the failure behaviour. In the code, `internal/oip` is the client (pure Go, no
+dependency on this package), `docparser` holds one runner interface per stage with a local ONNX Runtime
+implementation and a remote one (`runner.go`, `remote.go`), and a remote stage never initialises ONNX Runtime.
+`TestRemoteMatchesLocalONNX` serves the same model files from an in-process server backed by ONNX Runtime and
+requires the page's Markdown to be byte for byte the one the local parser produces (it needs the models and the
+library, like the other integration tests). The JSON/FP32 wire format proves parity, not speed.
+
 ## Tesseract engine (optional)
 
 Select `engine: "tesseract"` (or `GLEANN_DOCLING_ONNX_ENGINE=tesseract`) to read scanned documents with the

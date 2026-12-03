@@ -16,6 +16,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/tevfik/gleann-plugin-docs/internal/oip"
 	_ "golang.org/x/image/bmp"  // .bmp inputs
 	_ "golang.org/x/image/tiff" // .tif/.tiff inputs
 	_ "golang.org/x/image/webp" // .webp inputs
@@ -151,6 +152,7 @@ func (e *EIFDoclingEngine) appendEmbeddedImageText(ctx context.Context, md, zipP
 	_, ob := budgetFrom(ctx)
 	b := newMDBuilderOn(ob)
 	n := 0
+	var outage error // the remote inference server is down: no partial document
 	err := forEachEmbeddedImage(zipPath, mediaDir, func(im embeddedImage) bool {
 		if ctx.Err() != nil {
 			return false
@@ -161,6 +163,10 @@ func (e *EIFDoclingEngine) appendEmbeddedImageText(ctx context.Context, md, zipP
 		}
 		text, err := e.convertPage(ctx, tmp)
 		cleanup()
+		if errors.Is(err, oip.ErrInferUnavailable) {
+			outage = err
+			return false
+		}
 		text = strings.TrimSpace(text)
 		if err != nil || text == "" {
 			return true
@@ -169,6 +175,9 @@ func (e *EIFDoclingEngine) appendEmbeddedImageText(ctx context.Context, md, zipP
 		fmt.Fprintf(b, "\n\n## Embedded image: %s\n\n%s\n", im.Name, text)
 		return true
 	})
+	if outage != nil {
+		return "", outage
+	}
 	if err != nil {
 		log.Printf("[docling-eif] %s: embedded images: %v", filepath.Base(zipPath), err)
 	}

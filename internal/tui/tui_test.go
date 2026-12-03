@@ -3,6 +3,7 @@ package tui
 import (
 	"context"
 	"errors"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -216,5 +217,32 @@ func TestViewBrandingAndAppearance(t *testing.T) {
 	// Should show icons
 	if !strings.Contains(v, "Page Parser") || !strings.Contains(v, "Granite VLM") {
 		t.Error("View does not contain expected menu item titles")
+	}
+}
+
+// With every stage on the inference server the setup screen neither asks for
+// ONNX Runtime nor lists the layout and PP-OCR .onnx files.
+func TestSetupNeedsNoONNXRuntimeWhenEveryStageIsRemote(t *testing.T) {
+	for _, name := range []string{docparser.InferURLEnv, docparser.InferStagesEnv} {
+		t.Setenv(name, "")
+		os.Unsetenv(name)
+	}
+	local := New(&config.Config{}, Hooks{})
+	if !local.needsORT() {
+		t.Fatal("a local setup needs ONNX Runtime")
+	}
+	remote := New(&config.Config{InferURL: "https://a.example"}, Hooks{})
+	if remote.needsORT() {
+		t.Fatal("an all-remote setup does not need ONNX Runtime")
+	}
+	for _, s := range remote.sets() {
+		for _, sp := range s.specs {
+			if strings.HasSuffix(sp.File, ".onnx") {
+				t.Errorf("%s lists %s", s.name, sp.File)
+			}
+		}
+	}
+	if !New(&config.Config{InferURL: "https://a.example", InferStages: "det"}, Hooks{}).needsORT() {
+		t.Error("a stage left local needs ONNX Runtime")
 	}
 }

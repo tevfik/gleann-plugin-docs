@@ -120,6 +120,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"unicode"
 	"unicode/utf8"
 	"unsafe"
@@ -136,6 +137,8 @@ type EIFDoclingEngine struct {
 	mu            sync.Mutex
 	hybrid        pageParser // ONNX page parser (docparser or Indra): table pages of digital PDFs, OCR fallback
 	vlmFailed     bool       // lazy VLM load failed once; do not retry per page
+
+	tableFailures atomic.Int64 // remote layout failures on digital pages (their text is kept)
 
 	tools    toolCache                    // cached PATH lookups for BackendStatus
 	lookPath func(string) (string, error) // exec.LookPath unless a test replaces it
@@ -814,8 +817,12 @@ func (e *EIFDoclingEngine) readDigitalPage(ctx context.Context, pdfPath string, 
 	if err != nil {
 		return text
 	}
-	tables, err := e.hybrid.TableBoxes(img)
-	if err != nil || len(tables) == 0 {
+	tables, err := e.hybrid.TableBoxes(ctx, img)
+	if err != nil {
+		e.noteTableFailure(err)
+		return text
+	}
+	if len(tables) == 0 {
 		return text
 	}
 	bp, err := pdfPageBBox(ctx, pdfPath, page)

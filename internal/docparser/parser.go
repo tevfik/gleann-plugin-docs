@@ -31,6 +31,11 @@ type Options struct {
 	// Deep, when set, receives table blocks (and figures when DeepFigures is true).
 	Deep        DeepRecognizer
 	DeepFigures bool
+	// Remote, when set, runs the stages it names on a remote inference server
+	// (see NewRemote); the other stages run on local ONNX Runtime sessions. A
+	// parser whose stages are all remote needs no ONNX Runtime and no model file
+	// but the character list.
+	Remote *Remote
 	// DisableRecovery turns off reading text the layout model did not cover.
 	DisableRecovery bool
 	// KeepFurniture keeps recovered text in the header/footer bands (running
@@ -45,16 +50,29 @@ type Parser struct {
 	opts   Options
 }
 
+// Remote returns the remote stage set, or nil when every stage is local.
+func (p *Parser) Remote() *Remote {
+	if p == nil {
+		return nil
+	}
+	return p.opts.Remote
+}
+
 // New loads the layout and OCR models.
 func New(opts Options) (*Parser, error) {
 	cpus := runtime.NumCPU()
 	if opts.Workers <= 0 {
 		opts.Workers = min(4, max(1, cpus/2))
+		if opts.Remote.has(StageRec) {
+			// Remote lines wait on the network, not on cores: a 2-core board
+			// would otherwise serialise every round trip.
+			opts.Workers = opts.Remote.workers()
+		}
 	}
 	if opts.IntraThreads <= 0 {
 		opts.IntraThreads = max(1, cpus/opts.Workers)
 	}
-	layout, err := NewLayoutDetector(opts.ModelDir, opts.IntraThreads)
+	layout, err := newLayoutDetector(opts.ModelDir, opts.IntraThreads, opts.Remote)
 	if err != nil {
 		return nil, err
 	}
@@ -64,7 +82,7 @@ func New(opts Options) (*Parser, error) {
 		layout.Close()
 		return nil, err
 	}
-	ocr, err := NewOCR(opts.ModelDir, profile, opts.IntraThreads, opts.OCR)
+	ocr, err := newOCR(opts.ModelDir, profile, opts.IntraThreads, opts.OCR, opts.Remote)
 	if err != nil {
 		layout.Close()
 		return nil, err
@@ -81,14 +99,15 @@ func (p *Parser) Close() error {
 	if e := p.ocr.Close(); err == nil {
 		err = e
 	}
+	p.opts.Remote.Close()
 	return err
 }
 
 // TableBoxes returns the table regions the layout model finds on the page, in
 // image pixels. It runs only layout analysis (no OCR), so it is cheap enough to
 // ask of every page of a digital PDF.
-func (p *Parser) TableBoxes(img image.Image) ([]image.Rectangle, error) {
-	boxes, err := p.layout.Detect(img)
+func (p *Parser) TableBoxes(ctx context.Context, img image.Image) ([]image.Rectangle, error) {
+	boxes, err := p.layout.Detect(ctx, img)
 	if err != nil {
 		return nil, err
 	}
@@ -131,13 +150,13 @@ func (p *Parser) ParsePageBlocks(ctx context.Context, img image.Image) ([]Parsed
 	go func() {
 		defer wg.Done()
 		t0 := time.Now()
-		boxes, layoutErr = p.layout.Detect(img)
+		boxes, layoutErr = p.layout.Detect(ctx, img)
 		t.Layout = time.Since(t0)
 	}()
 	go func() {
 		defer wg.Done()
 		t0 := time.Now()
-		pageLines, lineErr = p.ocr.DetectLines(img)
+		pageLines, lineErr = p.ocr.DetectLines(ctx, img)
 		t.Det = time.Since(t0)
 	}()
 	wg.Wait()

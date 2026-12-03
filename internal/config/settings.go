@@ -10,6 +10,7 @@ import (
 
 	"github.com/tevfik/gleann-plugin-docs/internal/docparser"
 	"github.com/tevfik/gleann-plugin-docs/internal/indra"
+	"github.com/tevfik/gleann-plugin-docs/internal/oip"
 	"github.com/tevfik/gleann-plugin-docs/internal/tesseract"
 	"github.com/tevfik/gleann/modules/settings"
 )
@@ -30,7 +31,11 @@ func Settings() *settings.Registry[Config] {
 			if c.Deep && !c.VLM {
 				return errors.New("deep tables need the Granite VLM")
 			}
-			return c.Validate()
+			// Validate the config as it will be saved: a key that does not
+			// follow the address to another server is dropped on save.
+			cp := *c
+			dropKeyOnMove(Load(), &cp)
+			return cp.Validate()
 		},
 		// Apply ignores a config that was never completed.
 		BeforeSave: func(c *Config) { c.Completed = true },
@@ -105,6 +110,45 @@ func Settings() *settings.Registry[Config] {
 					"https://huggingface.co/datalab-to/indra-ocr/blob/main/LICENSE",
 				VisibleIf: &settings.Cond{Key: "engine", Equals: EngineIndra},
 				Bind:      func(c *Config) any { return &c.IndraLicenseAccepted }},
+			inferURLField(), inferStagesField(), inferTokenField(),
+			{Key: "infer_token_file", Label: "Key file", Type: settings.Path, Group: "Remote inference",
+				Help: "File holding the key (a systemd credential or a mounted secret), instead of storing it in the settings file.",
+				Bind: func(c *Config) any { return &c.InferTokenFile },
+				Check: func(_ *Config, v any) (any, error) {
+					p := v.(string)
+					if strings.ContainsAny(p, "\r\n\x00") {
+						return nil, errors.New("not a file name")
+					}
+					return p, nil
+				}},
+			{Key: "infer_auth_header", Label: "Key header", Type: settings.Text, Group: "Remote inference",
+				Help: "Header that carries the key. Empty = Authorization: Bearer <key>.",
+				Bind: func(c *Config) any { return &c.InferAuthHeader },
+				Check: func(_ *Config, v any) (any, error) {
+					h := v.(string)
+					if err := oip.ValidAuthHeader(h); err != nil {
+						return nil, err
+					}
+					if strings.EqualFold(h, "Authorization") {
+						return "", nil
+					}
+					return h, nil
+				}},
+			{Key: "infer_allow_plaintext", Label: "Allow plain http://", Type: settings.Bool, Group: "Remote inference",
+				Help: "Send the key and the page images over http:// to a server that is not this machine. Leave off unless the network is trusted.",
+				Bind: func(c *Config) any { return &c.InferAllowPlaintext }},
+			inferModelField("infer_model_layout", "Layout model name", docparser.StageLayout, func(c *Config) any { return &c.InferModelLayout }),
+			inferModelField("infer_model_det", "Detection model name", docparser.StageDet, func(c *Config) any { return &c.InferModelDet }),
+			inferModelField("infer_model_rec", "Recognition model name", docparser.StageRec, func(c *Config) any { return &c.InferModelRec }),
+			{Key: "infer_timeout", Label: "Inference timeout (s)", Type: settings.Number, Group: "Remote inference", Default: docparser.DefaultInferTimeout,
+				Help: "Seconds one model call may take, retries included.",
+				Min:  settings.F(1), Max: settings.F(900), Step: settings.F(5), Bind: func(c *Config) any { return &c.InferTimeout }},
+			{Key: "infer_max_inflight", Label: "Concurrent inference calls", Type: settings.Number, Group: "Remote inference", Default: docparser.DefaultInferInflight,
+				Help: "How many model calls may be in flight at once.",
+				Min:  settings.F(1), Max: settings.F(64), Step: settings.F(1), Bind: func(c *Config) any { return &c.InferMaxInflight }},
+			{Key: "infer_max_response_mb", Label: "Largest response (MB)", Type: settings.Number, Group: "Remote inference", Default: docparser.DefaultInferMaxMB,
+				Help: "Upper limit on one response, on top of the size the request implies.",
+				Min:  settings.F(1), Max: settings.F(4096), Step: settings.F(16), Bind: func(c *Config) any { return &c.InferMaxResponseMB }},
 			// Leave these empty: each is found automatically, and the empty
 			// field shows what was found. Set one only to override it.
 			pathField("ort_lib", "ONNX Runtime library", "libonnxruntime to load (1.24 or newer). Empty = ~/.gleann/lib, then the system.",
@@ -170,5 +214,87 @@ func pathField(key, label, help string, bind func(*Config) any, found func(*Conf
 				return nil, fmt.Errorf("%s does not exist", p)
 			}
 			return p, nil
+		}}
+}
+
+// Remote inference. The address, the key and what widens where document images
+// go need the plugin's access token to change over HTTP (see NeedsToken).
+
+func inferURLField() settings.Field[Config] {
+	return settings.Field[Config]{Key: "infer_url", Label: "Inference server", Type: settings.Text, Group: "Remote inference",
+		Help: "Address of a server that speaks the Open Inference Protocol (KServe V2), for example Triton, OpenVINO Model Server, " +
+			"KServe or MLServer. Empty = the layout and OCR models run on this machine. Scanned pages and images are sent to it. " +
+			"Changing it to another server removes the saved key. Changing it over HTTP needs the access token.",
+		Placeholder: func(*Config) string { return "this machine" },
+		Bind:        func(c *Config) any { return &c.InferURL },
+		Check: func(_ *Config, v any) (any, error) {
+			s := v.(string)
+			if s == "" {
+				return "", nil
+			}
+			if _, err := oip.ParseBaseURL(s); err != nil {
+				return nil, err
+			}
+			return s, nil
+		}}
+}
+
+func inferStagesField() settings.Field[Config] {
+	return settings.Field[Config]{Key: "infer_stages", Label: "Remote stages", Type: settings.Text, Group: "Remote inference",
+		Help: "Which models run on the server: layout, det (text detection), rec (text recognition), comma separated. Empty = all three. " +
+			"The others run locally. Changing it over HTTP needs the access token.",
+		Options: settings.Opts("det,rec", "OCR only (page layout stays local)", "layout,det,rec", "all three"),
+		Bind:    func(c *Config) any { return &c.InferStages },
+		Check: func(_ *Config, v any) (any, error) {
+			s := v.(string)
+			if s == "" {
+				return "", nil
+			}
+			stages, err := docparser.ParseStages(s)
+			if err != nil {
+				return nil, err
+			}
+			if len(stages) == len(docparser.Stages) {
+				return "", nil // the default is stored as empty
+			}
+			return strings.Join(stages, ","), nil
+		}}
+}
+
+func inferTokenField() settings.Field[Config] {
+	return settings.Field[Config]{Key: "infer_token", Label: "Inference key", Type: settings.Secret, Group: "Remote inference",
+		Help: "Credential for the server, sent as Authorization: Bearer <key>. Stored in the settings file (mode 0600), never shown again. " +
+			"Prefer the key file for production. Changing it over HTTP needs the access token.",
+		Bind: func(c *Config) any { return &c.InferToken },
+		Check: func(c *Config, v any) (any, error) {
+			s := v.(string)
+			if strings.ContainsAny(s, "\r\n\x00") {
+				return nil, errors.New("must be one line")
+			}
+			c.keyTouched = true // an explicit key stays when the address changes in the same edit
+			return s, nil
+		}}
+}
+
+func inferModelField(key, label, stage string, bind func(*Config) any) settings.Field[Config] {
+	return settings.Field[Config]{Key: key, Label: label, Type: settings.Text, Group: "Remote inference",
+		Help: "Name of the " + stage + " model on the server, optionally name@version. Empty = the default.",
+		Placeholder: func(c *Config) string {
+			p, _ := docparser.ProfileByName(c.Profile)
+			return docparser.ModelStem(stage, p)
+		},
+		Bind: bind,
+		Check: func(c *Config, v any) (any, error) {
+			s := v.(string)
+			if s == "" {
+				return "", nil
+			}
+			if _, err := oip.ParseModelRef(s); err != nil {
+				return nil, err
+			}
+			if p, _ := docparser.ProfileByName(c.Profile); s == docparser.ModelStem(stage, p) {
+				return "", nil // the default is stored as empty
+			}
+			return s, nil
 		}}
 }

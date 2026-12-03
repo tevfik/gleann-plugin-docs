@@ -22,6 +22,7 @@ import (
 
 	"github.com/tevfik/gleann-plugin-docs/internal/config"
 	"github.com/tevfik/gleann-plugin-docs/internal/engine"
+	"github.com/tevfik/gleann-plugin-docs/internal/oip"
 	"github.com/tevfik/gleann-plugin-docs/internal/parser"
 	"github.com/tevfik/gleann/modules/settings"
 )
@@ -106,6 +107,7 @@ const (
 	defaultUploadIdleSec = 30  // GLEANN_DOCS_UPLOAD_IDLE_TIMEOUT, seconds
 	defaultUploadMaxSec  = 600 // GLEANN_DOCS_UPLOAD_MAX_TIME, seconds
 	readHeaderTimeout    = 15 * time.Second
+	remoteRetryAfterMin  = 5  // Retry-After of a remote outage: the circuit re-probes every 5 s at most
 	retryAfterMax        = 60 // Retry-After is clamped to 1..60 s
 	durationSamples      = 16
 )
@@ -161,6 +163,11 @@ func (s *Server) SetToken(token string) { s.token = token }
 
 // authRequired reports whether a bearer token is configured.
 func (s *Server) authRequired() bool { return s.token != "" || s.pluginToken != "" }
+
+// tokenPresented reports whether a token is configured and the request carries
+// it. Settings that decide where document images go need this, not just a request that
+// passes because no token is configured.
+func (s *Server) tokenPresented(r *http.Request) bool { return s.authRequired() && s.authorized(r) }
 
 // authorized reports whether the request carries one of the configured tokens
 // as "Authorization: Bearer <token>". Every configured token is compared in
@@ -221,7 +228,7 @@ func (s *Server) Handler() http.Handler {
 	// Generic settings form for clients such as the gleann web UI. The server
 	// listens on loopback only and PUT is preflighted by browsers; the Host
 	// check keeps a DNS-rebound web page out too.
-	mux.Handle("/settings", config.SettingsHandler(loopbackHost))
+	mux.Handle("/settings", config.SettingsHandler(loopbackHost, s.tokenPresented))
 	// Model downloads for the same clients; they outlive the request.
 	mux.Handle("/models", config.Catalog().Handler(context.Background(), loopbackHost))
 	return s.guard(mux)
@@ -418,8 +425,7 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	default:
 		backends["docling-eif"] = eng.IsAvailable()
 	}
-	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(map[string]any{
+	body := map[string]any{
 		"status":          "ok",
 		"plugin":          PluginName,
 		"version":         PluginVersion,
@@ -430,7 +436,17 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 		"concurrency":     map[string]any{classHeavy: s.heavy.status(), classLight: s.light.status()},
 		"backends":        backends,
 		"missing":         missing,
-	})
+	}
+	// Present only when a remote inference server is configured. /health needs
+	// no token, so it carries the cached state and never the address, the key
+	// or anything the server said.
+	if rep, ok := s.eng.(engine.InferenceReporter); ok {
+		if inf := rep.InferenceStatus(); inf != nil {
+			body["inference"] = inf
+		}
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(body)
 }
 
 func (s *Server) handleInfo(w http.ResponseWriter, r *http.Request) {
@@ -539,6 +555,14 @@ func (s *Server) writeConvertError(w http.ResponseWriter, ln *lane, err error) {
 	case errors.Is(err, engine.ErrCorruptInput):
 		writeError(w, http.StatusUnprocessableEntity, msg)
 	case errors.Is(err, engine.ErrBackendUnavailable):
+		if errors.Is(err, oip.ErrInferUnavailable) {
+			// The remote server is probed again after 5 s at the earliest: a
+			// retry before that meets the same closed circuit.
+			n, _ := strconv.Atoi(ln.retryAfter())
+			w.Header().Set("Retry-After", strconv.Itoa(max(n, remoteRetryAfterMin)))
+			writeError(w, http.StatusServiceUnavailable, msg)
+			break
+		}
 		s.writeUnavailable(w, ln, msg)
 	default:
 		writeError(w, http.StatusInternalServerError, msg)

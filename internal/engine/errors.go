@@ -9,6 +9,7 @@ import (
 	"io"
 	"os/exec"
 
+	"github.com/tevfik/gleann-plugin-docs/internal/oip"
 	"github.com/tevfik/gleann-plugin-docs/internal/tesseract"
 )
 
@@ -40,7 +41,8 @@ func classifyError(err error) error {
 		return err
 	case errors.Is(err, tesseract.ErrOutputTooLarge):
 		return fmt.Errorf("%w: %w", ErrTooLarge, err)
-	case errors.Is(err, errAnyDocNotAvailable), errors.Is(err, exec.ErrNotFound), errors.Is(err, tesseract.ErrUnusable):
+	case errors.Is(err, errAnyDocNotAvailable), errors.Is(err, exec.ErrNotFound), errors.Is(err, tesseract.ErrUnusable),
+		errors.Is(err, oip.ErrInferUnavailable):
 		return fmt.Errorf("%w: %w", ErrBackendUnavailable, err)
 	}
 	var exitErr *exec.ExitError

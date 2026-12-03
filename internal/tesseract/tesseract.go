@@ -175,7 +175,7 @@ func (r *Runner) Args(imagePath string) []string {
 }
 
 // TableBoxes finds no tables: Tesseract is a text reader.
-func (r *Runner) TableBoxes(image.Image) ([]image.Rectangle, error) { return nil, nil }
+func (r *Runner) TableBoxes(context.Context, image.Image) ([]image.Rectangle, error) { return nil, nil }
 
 // Close does nothing; there is no process or model to release.
 func (r *Runner) Close() error { return nil }

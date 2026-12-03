@@ -7,8 +7,25 @@
   `soffice`, `ort_lib` and the new `tesseract` executable are shown read-only, and a PUT that changes one is refused
   with 403 naming `config set`, the config file and the environment variable. They stay editable through
   `config set`, `~/.gleann/docs.json`, the environment and the local TUI.
+- The remote inference settings (`infer_url`, `infer_stages`, `infer_token`, `infer_token_file`, `infer_auth_header`,
+  `infer_allow_plaintext`) decide where document images go: a PUT to `/settings` that changes one needs the plugin's
+  access token and is refused with 403 when none is configured. The guard reads the same bytes under the same limit as
+  the handler and refuses what it cannot parse, and it matches member names case-insensitively. The key is never
+  returned, logged, exported to child processes or printed (`config show` prints `******`), and `docs.json` is
+  written with mode 0600.
 
 ### Added
+- Remote inference: with `infer_url` set (`GLEANN_DOCS_INFER_URL`) the layout model and the PP-OCR text detector and
+  recogniser run on a server that speaks the Open Inference Protocol (KServe V2 REST), such as Triton, OpenVINO Model
+  Server, KServe or MLServer, with FP32 tensors as JSON; each stage can stay local (`infer_stages`). Model names,
+  tensor shapes and the recogniser's class count are checked against `GET /v2/models/{name}` at start-up, readiness is
+  reported in `/health` (`inference`, `remote-inference`) and probed again every 30 s, an outage fails OCR
+  conversions with 503 and `Retry-After` instead of returning a partial document, calls are retried only after
+  connection errors and on 429/502/503/504, responses are bounded by what the request implies, and redirects are
+  never followed, a model removed from a running server counts as an outage. With every stage remote ONNX Runtime and the
+  `.onnx` files are not needed, including in the TUI, `models` and the model catalog. The address, stages,
+  key (or key file), header, model names, timeout and limits are in the config file, the TUI and the settings API;
+  moving the address to another server removes the saved key and says so. See the README.
 - Optional Tesseract OCR engine for scanned pages: `engine: "tesseract"` (or `GLEANN_DOCLING_ONNX_ENGINE=tesseract`)
   reads scanned PDF pages, images and pictures inside Office files with the external `tesseract` command, which
   suits scanned documents in Turkish and other languages that the Latin PP-OCR model misreads. Languages:
