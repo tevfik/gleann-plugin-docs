@@ -17,6 +17,7 @@ import (
 
 	"github.com/tevfik/gleann-plugin-docs/internal/docparser"
 	"github.com/tevfik/gleann-plugin-docs/internal/indra"
+	"github.com/tevfik/gleann-plugin-docs/internal/oip"
 	"github.com/tevfik/gleann-plugin-docs/internal/tesseract"
 )
 
@@ -24,7 +25,7 @@ import (
 // docparser.Parser (layout model + PP-OCR) and indra.Parser satisfy it.
 type pageParser interface {
 	ParsePage(ctx context.Context, img image.Image) (string, error)
-	TableBoxes(img image.Image) ([]image.Rectangle, error)
+	TableBoxes(ctx context.Context, img image.Image) ([]image.Rectangle, error)
 	Close() error
 }
 
@@ -66,13 +67,16 @@ const (
 func onnxEnabled() bool  { return envTrue(envONNX) }
 func onnxDisabled() bool { return envExplicitlyDisabled(envONNX) }
 
-// onnxInstalled reports whether libonnxruntime and every model of the profile
-// are present, so the parser can start without downloading anything.
-func onnxInstalled(profile docparser.OCRProfile) bool {
-	if _, err := docparser.FindORTLibrary(); err != nil {
-		return false
+// onnxInstalled reports whether libonnxruntime and every local model of the
+// profile are present, so the parser can start without downloading anything.
+// Stages that run on a remote server need neither (see docparser.StageModels).
+func onnxInstalled(profile docparser.OCRProfile, remote *docparser.Remote) bool {
+	if docparser.NeedsONNXRuntime(remote) {
+		if _, err := docparser.FindORTLibrary(); err != nil {
+			return false
+		}
 	}
-	for _, m := range docparser.DefaultModels(profile) {
+	for _, m := range docparser.StageModels(profile, remote) {
 		if docparser.VerifyModel(docparser.ModelDir(), m) != nil {
 			return false
 		}
@@ -93,6 +97,9 @@ func (e *EIFDoclingEngine) initHybrid() {
 	// Tesseract is not an ONNX model: GLEANN_DOCLING_ONNX=0 does not switch it
 	// off, and the engine is the only way it starts.
 	if strings.EqualFold(os.Getenv(envEngine), "tesseract") {
+		if os.Getenv(docparser.InferURLEnv) != "" {
+			log.Printf("[docling-tesseract] %s is set but the tesseract engine reads pages with the local tesseract command; it is unused", docparser.InferURLEnv)
+		}
 		e.initTesseract()
 		return
 	}
@@ -100,6 +107,9 @@ func (e *EIFDoclingEngine) initHybrid() {
 		return
 	}
 	if strings.EqualFold(os.Getenv(envEngine), "indra") {
+		if os.Getenv(docparser.InferURLEnv) != "" {
+			log.Printf("[docling-onnx] %s is set but the indra engine runs its own models locally; it is unused unless the engine falls back to layout + PP-OCR", docparser.InferURLEnv)
+		}
 		if e.initIndra() {
 			return
 		}
@@ -112,12 +122,20 @@ func (e *EIFDoclingEngine) initHybrid() {
 		}
 		return
 	}
-	if !onnxEnabled() && !onnxInstalled(profile) {
+	remote, err := buildRemote(profile)
+	if err != nil {
+		// A broken remote setting must not quietly turn into local OCR: the
+		// parser stays off and pages that need OCR fail until it is fixed.
+		log.Printf("[docling-onnx] remote inference is configured but unusable, so the page parser is off: %v", err)
+		return
+	}
+	// Asking for a server is asking for the parser; otherwise start only when installed.
+	if remote == nil && !onnxEnabled() && !onnxInstalled(profile, nil) {
 		return // automatic mode: only when it is already installed
 	}
 
 	if !envTrue(envOffline) {
-		specs := docparser.DefaultModels(profile)
+		specs := docparser.StageModels(profile, remote)
 		err := docparser.EnsureModels(context.Background(), docparser.ModelDir(), specs, func(s string) {
 			if strings.HasPrefix(s, "downloaded") {
 				log.Printf("[docling-onnx] %s", s)
@@ -128,17 +146,40 @@ func (e *EIFDoclingEngine) initHybrid() {
 		}
 	}
 
-	opts := docparser.Options{Profile: profile.Name}
+	opts := docparser.Options{Profile: profile.Name, Remote: remote}
 	if envTrue(envDeep) && e.vlmUsable() {
 		opts.Deep = &eifDeep{e: e}
 	}
 	p, err := docparser.New(opts)
 	if err != nil {
+		remote.Close()
 		log.Printf("[docling-onnx] disabled: %v", err)
 		return
 	}
 	e.hybrid = p
-	log.Printf("[docling-onnx] ready (profile=%s, %d dpi, deep tables=%v)", profile.Name, hybridDPI(), opts.Deep != nil)
+	if remote == nil {
+		log.Printf("[docling-onnx] ready (profile=%s, %d dpi, deep tables=%v)", profile.Name, hybridDPI(), opts.Deep != nil)
+		return
+	}
+	e.startRemote(remote, profile, opts.Deep != nil)
+}
+
+// startRemote probes the server once (at most 5 s) and starts the background
+// probe. A server that is not up yet does not stop the plugin: pages that need
+// OCR fail with a 503 until it is.
+func (e *EIFDoclingEngine) startRemote(r *docparser.Remote, profile docparser.OCRProfile, deep bool) {
+	stages := ""
+	for _, s := range docparser.Stages {
+		stages += fmt.Sprintf(" %s=%s", s, r.Status().Stages[s])
+	}
+	if err := r.Probe(context.Background()); err != nil {
+		log.Printf("[docling-onnx] remote inference at %s is not ready yet (%s); pages that need OCR fail until it is. Retrying every 30 s.", r.Host(), r.Status().Reason)
+		log.Printf("[docling-onnx] detail: %s", r.Detail())
+	} else {
+		log.Printf("[docling-onnx] remote inference at %s is ready", r.Host())
+	}
+	r.Start()
+	log.Printf("[docling-onnx] ready (profile=%s, stages:%s, %d dpi, deep tables=%v)", profile.Name, stages, hybridDPI(), deep)
 }
 
 // initIndra starts the Indra OCR parser. The models are not downloaded
@@ -195,9 +236,12 @@ func (e *EIFDoclingEngine) hybridUsable() bool {
 }
 
 // fatalOCR reports an OCR error that every other page would hit as well (the
-// tesseract executable or language data is missing): the conversion stops with
-// that error instead of skipping page after page.
-func fatalOCR(err error) bool { return errors.Is(err, tesseract.ErrUnusable) }
+// tesseract executable or language data is missing, or the remote inference
+// server is down or does not match): the conversion stops with that error
+// instead of skipping page after page and returning a partial document.
+func fatalOCR(err error) bool {
+	return errors.Is(err, tesseract.ErrUnusable) || errors.Is(err, oip.ErrInferUnavailable)
+}
 
 // canReadScanned reports whether pages without a text layer can be read at all.
 func (e *EIFDoclingEngine) canReadScanned() bool {

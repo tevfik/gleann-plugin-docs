@@ -104,7 +104,7 @@ func (p *Parser) ParsePage(ctx context.Context, img image.Image) (string, error)
 }
 
 // TableBoxes returns the table regions of the page in image pixels.
-func (p *Parser) TableBoxes(img image.Image) ([]image.Rectangle, error) {
+func (p *Parser) TableBoxes(_ context.Context, img image.Image) ([]image.Rectangle, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	pg, err := p.read(img)

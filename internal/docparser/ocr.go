@@ -77,52 +77,90 @@ func (o OCROptions) withDefaults() OCROptions {
 
 // OCR reads text with a DB detector and a CTC recogniser.
 type OCR struct {
-	det  *ort.DynamicAdvancedSession
-	rec  *ort.DynamicAdvancedSession
+	det  detRunner
+	rec  recRunner
 	dict []string // CTC classes: [0] blank, then the dictionary, then a space
 	opts OCROptions
 }
 
 // NewOCR loads the detector and recogniser of profile from dir ("" = ModelDir()).
 func NewOCR(dir string, profile OCRProfile, intraThreads int, opts ...OCROptions) (*OCR, error) {
-	detData, err := loadModel(dir, profile.Det)
-	if err != nil {
-		return nil, err
-	}
-	recData, err := loadModel(dir, profile.Rec)
-	if err != nil {
-		return nil, err
-	}
-	det, err := newSingleIOSession(detData, intraThreads)
-	if err != nil {
-		return nil, fmt.Errorf("detection model: %w", err)
-	}
-	rec, err := newSingleIOSession(recData, intraThreads)
-	if err != nil {
-		det.Destroy()
-		return nil, fmt.Errorf("recognition model: %w", err)
-	}
-
-	var chars string
-	if profile.Dict != nil {
-		raw, err := loadModel(dir, *profile.Dict)
-		if err != nil {
-			det.Destroy()
-			rec.Destroy()
-			return nil, err
-		}
-		chars = strings.TrimSuffix(string(raw), "\n")
-	} else if chars, err = recDictionary(rec); err != nil {
-		det.Destroy()
-		rec.Destroy()
-		return nil, err
-	}
-
 	var o OCROptions
 	if len(opts) > 0 {
 		o = opts[0]
 	}
-	return &OCR{det: det, rec: rec, dict: buildDictionary(chars), opts: o.withDefaults()}, nil
+	return newOCR(dir, profile, intraThreads, o, nil)
+}
+
+// newOCR builds the OCR stages; each runs on the remote server when remote has
+// it and on a local session otherwise. A remote stage needs no ONNX Runtime and
+// no model file; a remote recogniser still needs the local character list.
+func newOCR(dir string, profile OCRProfile, intraThreads int, o OCROptions, remote *Remote) (*OCR, error) {
+	if remote.has(StageRec) && profile.Dict == nil {
+		return nil, fmt.Errorf("the %s profile keeps its character list inside the recognition model, so that stage cannot run on a remote server", profile.Name)
+	}
+	var det detRunner
+	var rec recRunner
+	closeAll := func() {
+		if det != nil {
+			det.Close()
+		}
+		if rec != nil {
+			rec.Close()
+		}
+	}
+
+	if remote.has(StageDet) {
+		det = &remoteDet{r: remote}
+	} else {
+		detData, err := loadModel(dir, profile.Det)
+		if err != nil {
+			return nil, err
+		}
+		sess, err := newSingleIOSession(detData, intraThreads)
+		if err != nil {
+			return nil, fmt.Errorf("detection model: %w", err)
+		}
+		det = &ortDet{sess: sess}
+	}
+
+	var chars string
+	if remote.has(StageRec) {
+		raw, err := loadModel(dir, *profile.Dict)
+		if err != nil {
+			closeAll()
+			return nil, err
+		}
+		chars = strings.TrimSuffix(string(raw), "\n")
+		rec = &remoteRec{r: remote}
+	} else {
+		recData, err := loadModel(dir, profile.Rec)
+		if err != nil {
+			closeAll()
+			return nil, err
+		}
+		sess, err := newSingleIOSession(recData, intraThreads)
+		if err != nil {
+			closeAll()
+			return nil, fmt.Errorf("recognition model: %w", err)
+		}
+		rec = &ortRec{sess: sess}
+		if profile.Dict != nil {
+			raw, err := loadModel(dir, *profile.Dict)
+			if err != nil {
+				closeAll()
+				return nil, err
+			}
+			chars = strings.TrimSuffix(string(raw), "\n")
+		} else if chars, err = recDictionary(sess); err != nil {
+			closeAll()
+			return nil, err
+		}
+	}
+
+	dict := buildDictionary(chars)
+	remote.setRecClasses(len(dict))
+	return &OCR{det: det, rec: rec, dict: dict, opts: o.withDefaults()}, nil
 }
 
 // Close releases both sessions.
@@ -131,9 +169,9 @@ func (o *OCR) Close() error {
 		return nil
 	}
 	var first error
-	for _, s := range []*ort.DynamicAdvancedSession{o.det, o.rec} {
+	for _, s := range []interface{ Close() error }{o.det, o.rec} {
 		if s != nil {
-			if err := s.Destroy(); err != nil && first == nil {
+			if err := s.Close(); err != nil && first == nil {
 				first = err
 			}
 		}
@@ -167,7 +205,7 @@ func buildDictionary(metadata string) []string {
 
 // DetectLines finds text line boxes in img, in img's own coordinates, in
 // reading order (top to bottom, left to right within a line).
-func (o *OCR) DetectLines(img image.Image) ([]image.Rectangle, error) {
+func (o *OCR) DetectLines(ctx context.Context, img image.Image) ([]image.Rectangle, error) {
 	b := img.Bounds()
 	w, h := b.Dx(), b.Dy()
 	if w < 8 || h < 8 {
@@ -181,26 +219,12 @@ func (o *OCR) DetectLines(img image.Image) ([]image.Rectangle, error) {
 	rw := roundUp32(int(math.Round(float64(w) * scale)))
 	rh := roundUp32(int(math.Round(float64(h) * scale)))
 
-	in, err := ort.NewTensor(ort.NewShape(1, 3, int64(rh), int64(rw)), ResizeToCHW(img, rw, rh, detNorm))
+	prob, oh, ow, err := o.det.Run(ctx, ResizeToCHW(img, rw, rh, detNorm), rh, rw)
 	if err != nil {
 		return nil, err
 	}
-	defer in.Destroy()
-	outs := []ort.Value{nil}
-	if err := o.det.Run([]ort.Value{in}, outs); err != nil {
-		return nil, fmt.Errorf("text detection: %w", err)
-	}
-	defer outs[0].Destroy()
-	prob, ok := outs[0].(*ort.Tensor[float32])
-	if !ok {
-		return nil, fmt.Errorf("text detector returned an unexpected output type")
-	}
-	shape := prob.GetShape()
-	if len(shape) != 4 {
-		return nil, fmt.Errorf("text detector output has shape %v", shape)
-	}
 
-	boxes := dbBoxes(prob.GetData(), int(shape[3]), int(shape[2]), o.opts)
+	boxes := dbBoxes(prob, ow, oh, o.opts)
 	sx, sy := float64(w)/float64(rw), float64(h)/float64(rh)
 	rects := make([]image.Rectangle, 0, len(boxes))
 	for _, r := range boxes {
@@ -338,12 +362,12 @@ func recWidth(b image.Rectangle) int {
 }
 
 // Recognize reads one line crop and returns its text and mean confidence.
-func (o *OCR) Recognize(line image.Image) (string, float32, error) {
+func (o *OCR) Recognize(ctx context.Context, line image.Image) (string, float32, error) {
 	b := line.Bounds()
 	if b.Dx() < 2 || b.Dy() < 2 {
 		return "", 0, nil
 	}
-	texts, confs, err := o.recognizeBatch([]image.Image{line})
+	texts, confs, err := o.recognizeBatch(ctx, []image.Image{line})
 	if err != nil {
 		return "", 0, err
 	}
@@ -353,7 +377,7 @@ func (o *OCR) Recognize(line image.Image) (string, float32, error) {
 // recognizeBatch reads several line crops in one model call. Each crop is
 // scaled to height recHeight and the batch is right-padded with zeros (the
 // normalised mean) to the widest one, as PaddleOCR does.
-func (o *OCR) recognizeBatch(crops []image.Image) ([]string, []float32, error) {
+func (o *OCR) recognizeBatch(ctx context.Context, crops []image.Image) ([]string, []float32, error) {
 	widths := make([]int, len(crops))
 	maxW := 0
 	for i, c := range crops {
@@ -371,26 +395,13 @@ func (o *OCR) recognizeBatch(crops []image.Image) ([]string, []float32, error) {
 		}
 	}
 
-	in, err := ort.NewTensor(ort.NewShape(int64(len(crops)), 3, recHeight, int64(maxW)), data)
+	all, steps, classes, err := o.rec.Run(ctx, data, len(crops), maxW)
 	if err != nil {
 		return nil, nil, err
 	}
-	defer in.Destroy()
-	outs := []ort.Value{nil}
-	if err := o.rec.Run([]ort.Value{in}, outs); err != nil {
-		return nil, nil, fmt.Errorf("text recognition: %w", err)
+	if len(all) < len(crops)*steps*classes {
+		return nil, nil, fmt.Errorf("the recogniser returned too few values")
 	}
-	defer outs[0].Destroy()
-	logits, ok := outs[0].(*ort.Tensor[float32])
-	if !ok {
-		return nil, nil, fmt.Errorf("recogniser returned an unexpected output type")
-	}
-	shape := logits.GetShape()
-	if len(shape) != 3 || int(shape[0]) != len(crops) {
-		return nil, nil, fmt.Errorf("recogniser output has shape %v for %d lines", shape, len(crops))
-	}
-	steps, classes := int(shape[1]), int(shape[2])
-	all := logits.GetData()
 	texts := make([]string, len(crops))
 	confs := make([]float32, len(crops))
 	for i := range crops {
@@ -435,7 +446,7 @@ func (o *OCR) ReadBlock(ctx context.Context, img image.Image, workers int, t *Ti
 	padded := padWhite(img, detPad)
 
 	t0 := time.Now()
-	rects, err := o.DetectLines(padded)
+	rects, err := o.DetectLines(ctx, padded)
 	if t != nil {
 		t.Det += time.Since(t0)
 	}
@@ -475,7 +486,17 @@ func (o *OCR) recognizeAligned(ctx context.Context, img image.Image, rects []ima
 	for i := 0; i < len(order); i += recBatch {
 		batches = append(batches, order[i:min(i+recBatch, len(order))])
 	}
-	errs := make([]error, len(batches))
+
+	// One failed line stops the others: a dead server must not make 124 lines
+	// time out one after another. The first error wins; the cancels it causes
+	// in the other workers do not hide it.
+	parent := ctx
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	var (
+		firstErr error
+		failOnce sync.Once
+	)
 	recTime := make([]time.Duration, len(batches))
 	sem := make(chan struct{}, workers)
 	var wg sync.WaitGroup
@@ -488,14 +509,18 @@ func (o *OCR) recognizeAligned(ctx context.Context, img image.Image, rects []ima
 		go func(bi int, batch []int) {
 			defer wg.Done()
 			defer func() { <-sem }()
+			if ctx.Err() != nil {
+				return
+			}
 			crops := make([]image.Image, len(batch))
 			for k, idx := range batch {
 				crops[k] = cropImage(img, rects[idx])
 			}
 			start := time.Now()
-			texts, confs, err := o.recognizeBatch(crops)
-			recTime[bi], errs[bi] = time.Since(start), err
+			texts, confs, err := o.recognizeBatch(ctx, crops)
+			recTime[bi] = time.Since(start)
 			if err != nil {
+				failOnce.Do(func() { firstErr = err; cancel() })
 				return
 			}
 			for k, idx := range batch {
@@ -504,17 +529,16 @@ func (o *OCR) recognizeAligned(ctx context.Context, img image.Image, rects []ima
 		}(bi, batch)
 	}
 	wg.Wait()
-	if err := ctx.Err(); err != nil {
+	if err := parent.Err(); err != nil {
 		return nil, err
 	}
-
-	for bi := range batches {
-		if t != nil {
-			t.Rec += recTime[bi]
+	if t != nil {
+		for _, d := range recTime {
+			t.Rec += d
 		}
-		if errs[bi] != nil {
-			return nil, errs[bi]
-		}
+	}
+	if firstErr != nil {
+		return nil, firstErr
 	}
 	return lines, nil
 }

@@ -81,6 +81,15 @@ func (e *EIFDoclingEngine) BackendStatus() map[string]bool {
 	if r := e.tesseractReader(); r != nil {
 		status["tesseract"] = r.Available() // reported only when it is the selected engine
 	}
+	if r := e.remote(); r != nil {
+		ready := r.Status().Ready
+		status["remote-inference"] = ready // reported only when a server is configured
+		if !ready {
+			// The page parser cannot run while its server is down, so the OCR
+			// formats show as missing until the server answers again.
+			status["onnx-docparser"] = false
+		}
+	}
 	return status
 }
 

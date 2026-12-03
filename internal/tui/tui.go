@@ -249,7 +249,11 @@ func (m Model) sets() []modelSet {
 	case config.EngineOff, config.EngineTesseract: // no models to download
 	default:
 		if p, err := docparser.ProfileByName(m.cfg.Profile); err == nil {
-			sets = append(sets, modelSet{"Layout + PP-OCR (" + p.Name + ")", docparser.ModelDir(), docparser.DefaultModels(p)})
+			name := "Layout + PP-OCR (" + p.Name + ")"
+			if len(m.cfg.RemoteStages()) > 0 {
+				name += ", local stages"
+			}
+			sets = append(sets, modelSet{name, docparser.ModelDir(), docparser.StageModelsFor(p, m.cfg.RemoteStages())})
 		}
 	}
 	if m.cfg.VLM {
@@ -266,6 +270,15 @@ func (s modelSet) missing() (n int, bytes int64) {
 		}
 	}
 	return
+}
+
+// needsORT reports whether the selected engine runs a model on a local ONNX
+// Runtime session: not when every stage runs on the remote inference server.
+func (m Model) needsORT() bool {
+	if m.cfg.Engine == config.EngineIndra {
+		return true
+	}
+	return docparser.NeedsONNXRuntimeFor(m.cfg.RemoteStages())
 }
 
 func (m Model) download() (tea.Model, tea.Cmd) {
@@ -286,7 +299,7 @@ func (m Model) startDownload() (tea.Model, tea.Cmd) {
 		}
 	}
 	_, ortErr := docparser.FindORTLibrary()
-	needORT := ortErr != nil && docparser.ORTDownloadSupported()
+	needORT := ortErr != nil && docparser.ORTDownloadSupported() && m.needsORT()
 	if len(todo) == 0 && !needORT {
 		m.status = "everything is installed"
 		return m, nil
@@ -445,7 +458,9 @@ func (m Model) View() string {
 	b.WriteString(SectionHeaderStyle.Render("  📦 Installed Models & Runtime"))
 	b.WriteString("\n")
 
-	if _, err := docparser.FindORTLibrary(); err != nil {
+	if !m.needsORT() {
+		b.WriteString("  " + SuccessBadge.Render("✓ ok      ") + "libonnxruntime not needed" + DescStyle.Render(" (every stage runs on the inference server)") + "\n")
+	} else if _, err := docparser.FindORTLibrary(); err != nil {
 		b.WriteString("  " + WarnBadge.Render("⚠ missing ") + "libonnxruntime" + DescStyle.Render(" (press enter on Download models or set GLEANN_ORT_LIB)") + "\n")
 	} else {
 		b.WriteString("  " + SuccessBadge.Render("✓ ok      ") + "libonnxruntime runtime active\n")

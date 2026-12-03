@@ -162,7 +162,7 @@ A conversion that is cancelled (the client disconnected, or the plugin is shutti
 Temporary files live in `<temp dir>/gleann-plugin-docs-<uid>/<port>/` (the user name replaces the uid on Windows); the plugin empties the port directory at startup and when it shuts down. The per-user root must be a real directory owned by the current user and not writable by group or others; otherwise the plugin logs it, uses the system temp directory and skips the cleanup of leftovers from earlier versions (which only ever removes plain files and directories with this plugin's own names, never symbolic links). On SIGINT/SIGTERM it lets running conversions finish for `GLEANN_PLUGIN_STOP_GRACE` (default 10 s, as gleann uses) minus one second, then cancels them.
 
 ### `GET /health`
-Returns the plugin status and which backends are really usable, for example `{"status": "ok", "plugin": "gleann-plugin-docs", "backends": {"docling-vlm": false, "onnx-docparser": true, "pdftotext": true, "pdftoppm": true, "libreoffice": false, "anydoc": false}, "missing": [".doc", ".odt", ".ods", ".odp", ".rtf", ".ppt"]}`. `missing` lists the formats that fail for want of a backend. The status stays `ok` while the process runs. `/health` only reports state: it does not wait for a model run in progress (the VLM then counts as usable).
+Returns the plugin status and which backends are really usable, for example `{"status": "ok", "plugin": "gleann-plugin-docs", "backends": {"docling-vlm": false, "onnx-docparser": true, "pdftotext": true, "pdftoppm": true, "libreoffice": false, "anydoc": false}, "missing": [".doc", ".odt", ".ods", ".odp", ".rtf", ".ppt"]}`. `missing` lists the formats that fail for want of a backend. The status stays `ok` while the process runs. `/health` only reports state: it does not wait for a model run in progress (the VLM then counts as usable). When a remote inference server is configured (see below) `backends` also has `"remote-inference"` and the answer gains an `inference` object (`ready`, the `stages` and whether each runs `local` or `remote`, `wire`, `reason` while not ready, `checked_s_ago`, `table_failures`); it never shows the address, the key or anything the server said.
 
 ### `GET /info`
 Returns plugin capabilities and supported extensions:
@@ -210,6 +210,98 @@ make bench-docparser PDF=paper.pdf PAGES=1-3               # accuracy/latency ag
 
 Needs `libonnxruntime` (set `GLEANN_ORT_LIB` or place it in `~/.gleann/lib`). Details, results and known
 limits: [ONNX_BACKEND.md](ONNX_BACKEND.md).
+
+## Remote inference server (optional)
+
+The layout model and the two PP-OCR models (text detection and text recognition) can run on a server that
+speaks the Open Inference Protocol (the KServe V2 REST API) instead of on this machine's ONNX Runtime. Servers
+such as NVIDIA Triton Inference Server, OpenVINO Model Server, KServe and MLServer implement that protocol;
+they are named as examples only, and this plugin claims compatibility with none in particular. The plugin keeps
+everything around the models (resizing, normalisation, box and text decoding, reading order, tables), so the
+server only runs the three models on FP32 tensors encoded as JSON.
+
+```bash
+gleann-plugin-docs config set infer_url https://inference.example:8443
+gleann-plugin-docs config set infer_token -          # reads the key from standard input
+```
+
+| Setting (config file / environment) | Default | Meaning |
+|---|---|---|
+| `infer_url` / `GLEANN_DOCS_INFER_URL` | empty | server address (`http://` or `https://`, an optional path prefix, no user name, query or fragment). Empty: every model runs locally, exactly as before |
+| `infer_stages` / `GLEANN_DOCS_INFER_STAGES` | all three | which stages run remotely: `layout`, `det`, `rec`, comma separated. The others run locally, so `det,rec` keeps page layout on this machine |
+| `infer_token` / `GLEANN_DOCS_INFER_TOKEN` | empty | the key, sent as `Authorization: Bearer <key>` |
+| `infer_token_file` / `GLEANN_DOCS_INFER_TOKEN_FILE` | empty | a file holding the key (a systemd credential, a mounted secret); preferred over `infer_token` |
+| `infer_auth_header` / `GLEANN_DOCS_INFER_AUTH_HEADER` | `Authorization` | another header to carry the key as is (not `Host`, `Content-*`, `Inference-*` and the like) |
+| `infer_allow_plaintext` / `GLEANN_DOCS_INFER_ALLOW_PLAINTEXT` | off | allow `http://` to a host that is not this machine when a key is set (the key and the page images then cross the network in clear) |
+| `infer_model_layout`, `infer_model_det`, `infer_model_rec` / `GLEANN_DOCS_INFER_MODEL_LAYOUT`, `_DET`, `_REC` | `layout_publaynet`, `ppocrv5_mobile_det`, `ppocrv5_latin_rec` | model names on the server, optionally `name@version` |
+| `infer_timeout` / `GLEANN_DOCS_INFER_TIMEOUT` | 60 | seconds one model call may take, retries included (1 to 900) |
+| `infer_max_inflight` / `GLEANN_DOCS_INFER_MAX_INFLIGHT` | 4 | concurrent calls, shared by every conversion (1 to 64); with a remote recogniser this is also the number of line workers |
+| `infer_max_response_mb` / `GLEANN_DOCS_INFER_MAX_RESPONSE_MB` | 256 | upper limit on one response (1 to 4096) |
+
+All of them are in the config file, the TUI ("Remote inference") and the settings API. Changes apply after a restart.
+
+**What the server must serve.** The same models the plugin runs locally (the default names are the file names
+without `.onnx`), with their ONNX tensor names, FP32 inputs and outputs and the dynamic shapes they have today
+(`GET /v2/models/{name}` is read at start-up and compared):
+
+| Stage | Input | Output |
+|---|---|---|
+| `layout` | `image` `[1,3,800,608]` | eight tensors `transpose_0.tmp_0` to `transpose_7.tmp_0`: `[1,{7600,1900,475,130},5]` class scores and `[1,{7600,1900,475,130},32]` box distributions |
+| `det` | the model's one input, `[N,3,H,W]` | its one output, `[N,1,H,W]` |
+| `rec` | the model's one input, `[N,3,48,W]` | its one output, `[N,T,504]`: the 504 classes of the Latin dictionary (a different class count is refused) |
+
+A model that does not match is refused with a message naming the stage, the model, the tensor, what the server
+declares and what is needed. Models with fixed input sizes (for example a detector compiled for 960 x 960) and the
+`chinese` profile (its character list lives inside the model) are not supported as remote stages.
+
+**Behaviour.**
+- At start-up the plugin checks `GET /v2/health/ready` and the metadata of each remote model (5 s in all) and
+  reports it in `/health`. A server that is not up yet does not stop the plugin; it is probed again every 30 s, and
+  also when a page needs it and the last check is older than 5 s.
+- While the server is down or does not match, a conversion that needs OCR fails with 503 and `Retry-After` (at least
+  5 s, the shortest time before the server is probed again); it never returns a partial document. A server that stays
+  up but stops serving a model (HTTP 404 or "model not found/not ready" on a call, as after an unload or a rollout)
+  counts as an outage too: the stage is marked not ready, `/health` shows it, and the next probe after 5 s finds the
+  model again. `/health` also lists the OCR formats as missing meanwhile. The 503 text names the kind of failure
+  ("connection refused", "model not found"), not the server's address. This includes pictures inside Office files. A PDF page that has a text layer keeps its
+  text (only table detection is lost, which is counted in `/health` as `table_failures`). A model error on one page
+  (the server answered but could not read it) is handled as before: the page is skipped, or the conversion fails when
+  every page failed.
+- A call is retried at most twice, and only after a connection error before any response or on HTTP 429, 502, 503 or
+  504 (backoff 200 ms then 800 ms, `Retry-After` honoured up to 5 s, never past the call's deadline). Nothing else is
+  retried. After a call fails every attempt, later calls fail at once until a probe succeeds.
+- Calls follow the request's own deadline and cancellation. A response is read through a limit computed from the
+  request (the values it may carry, at 32 bytes each, plus 64 KiB, and never more than `infer_max_response_mb`).
+- Redirects are never followed, because they would resend the page and, with a custom header, the key. TLS 1.2 or
+  newer with the system roots. `HTTPS_PROXY` and friends apply, so the page images travel through the proxy too.
+- The key is never logged, never put in an error, `/health` or `/settings`, never exported to child processes, and
+  `config show` prints `******`. It is stored in `~/.gleann/docs.json` with mode 0600. Prefer `infer_token_file`.
+
+**Changing it over HTTP.** The settings API shows the address and stages and lets a client change them, but a PUT that
+changes `infer_url`, `infer_stages`, `infer_token`, `infer_token_file`, `infer_auth_header` or `infer_allow_plaintext`
+needs the plugin's access token (`GLEANN_PLUGIN_TOKEN` or `--token`, sent as a bearer token); without a configured
+token it is refused with 403, because it decides where document images are sent. The key is shown as set or not set;
+a form that sends the empty value back keeps it, and a caller with the token can clear it by sending a blank value
+(spaces only). When the address moves to another server the saved key is removed and the answer carries a `notice`
+(two spellings of one address, such as a different case or a trailing slash, count as the same server and keep the
+key; a key sent together with the new address is kept). A key file (`infer_token_file` or its variable) is not
+removed with the address: the notice then says that the file will be sent to the new server. A key in the
+`GLEANN_DOCS_INFER_TOKEN` variable stays with the process that was started with it. `config set` and the TUI do the
+same and print the notice.
+
+**Without ONNX Runtime.** There is no separate build: `onnxruntime_go` is always linked and loads the library at run
+time, and the binary needs cgo for other reasons. What changes is what has to be installed: with all three stages
+remote the plugin never loads ONNX Runtime and needs no `.onnx` file, only the 1.6 KB character list (downloaded with
+the other models, or embedded with `-tags embedmodels`); a stage left local still needs both. The download at
+start-up fetches only what the local stages use, and so do `models download|verify|list` (without `--profile all`),
+the model catalog (`/models`) and the setup screen: they follow `infer_url` and `infer_stages` from the config file
+or the environment, and with all three stages remote they ask for no ONNX Runtime and no `.onnx` file. Selecting the
+Indra engine or `--profile all` still lists everything.
+
+**Limits.** JSON with FP32 is the only encoding. It proves that the remote path reads a page exactly as the local one
+does, not that it is faster: a dense page moves hundreds of megabytes of decimal text, which can cost more CPU than the
+models save, especially on a small board. There is no automatic fallback to the local models; a down server is an error.
+Indra and Tesseract do not use the server.
 
 ## Running Tests & Benchmarks
 

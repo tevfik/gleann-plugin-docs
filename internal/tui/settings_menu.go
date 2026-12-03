@@ -164,7 +164,9 @@ func typed(f *settings.Field[config.Config]) bool {
 // meanwhile from the web are kept) and saves it.
 func (m *SettingsModel) change(key string, edit func(*config.Config) error) {
 	cfg, err := m.reg.Load()
+	var before config.Config
 	if err == nil {
+		before = *cfg
 		err = edit(cfg)
 	}
 	if err == nil && m.reg.Validate != nil {
@@ -180,6 +182,9 @@ func (m *SettingsModel) change(key string, edit func(*config.Config) error) {
 	m.cfg, m.err, m.notice = cfg, nil, "Saved."
 	if m.reg.NeedsRestart([]string{key}) {
 		m.notice = m.reg.Note
+	}
+	if n := config.KeyDropNotice(&before, cfg); n != "" {
+		m.notice = n + " " + m.notice
 	}
 	if n := len(m.rows()); m.cursor >= n {
 		m.cursor = n - 1
@@ -220,8 +225,12 @@ func (m SettingsModel) View() string {
 			continue
 		}
 		if m.editing {
+			shown := m.input
+			if f.Type == settings.Secret {
+				shown = strings.Repeat("•", len([]rune(m.input))) // a key is never echoed
+			}
 			b.WriteString(ActiveItemStyle.Render(fmt.Sprintf("▸ %-26s ", f.Label)) +
-				lipgloss.NewStyle().Foreground(ColorAccent).Render(m.input+"█") + "\n")
+				lipgloss.NewStyle().Foreground(ColorAccent).Render(shown+"█") + "\n")
 		} else {
 			b.WriteString(ActiveItemStyle.Render("▸ "+line) + "\n")
 		}

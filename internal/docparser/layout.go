@@ -1,12 +1,11 @@
 package docparser
 
 import (
+	"context"
 	"fmt"
 	"image"
 	"math"
 	"sort"
-
-	ort "github.com/yalue/onnxruntime_go"
 )
 
 // PicoDet (PP-Structure, PubLayNet) geometry. The model takes a fixed
@@ -38,16 +37,22 @@ var (
 
 // LayoutDetector finds text, title, list, table and figure blocks on a page.
 type LayoutDetector struct {
-	sess interface {
-		Run(inputs, outputs []ort.Value) error
-		Destroy() error
-	}
+	run layoutRunner
 	// MinScore overrides the default confidence threshold when > 0.
 	MinScore float32
 }
 
 // NewLayoutDetector loads the layout model from dir ("" = ModelDir()).
 func NewLayoutDetector(dir string, intraThreads int) (*LayoutDetector, error) {
+	return newLayoutDetector(dir, intraThreads, nil)
+}
+
+// newLayoutDetector builds a detector that runs on the remote server when
+// remote has the layout stage, and on a local session otherwise.
+func newLayoutDetector(dir string, intraThreads int, remote *Remote) (*LayoutDetector, error) {
+	if remote.has(StageLayout) {
+		return &LayoutDetector{run: &remoteLayout{r: remote}}, nil
+	}
 	data, err := loadModel(dir, LayoutModel)
 	if err != nil {
 		return nil, err
@@ -56,52 +61,28 @@ func NewLayoutDetector(dir string, intraThreads int) (*LayoutDetector, error) {
 	if err != nil {
 		return nil, fmt.Errorf("layout model: %w", err)
 	}
-	return &LayoutDetector{sess: sess}, nil
+	return &LayoutDetector{run: &ortLayout{sess: sess}}, nil
 }
 
 // Close releases the session.
 func (d *LayoutDetector) Close() error {
-	if d == nil || d.sess == nil {
+	if d == nil || d.run == nil {
 		return nil
 	}
-	return d.sess.Destroy()
+	return d.run.Close()
 }
 
 // Detect returns the layout blocks of img in page pixels, highest confidence first.
-func (d *LayoutDetector) Detect(img image.Image) ([]BoundingBox, error) {
+func (d *LayoutDetector) Detect(ctx context.Context, img image.Image) ([]BoundingBox, error) {
 	b := img.Bounds()
 	pw, ph := b.Dx(), b.Dy()
 	if pw < 8 || ph < 8 {
 		return nil, nil
 	}
 
-	in, err := ort.NewTensor(ort.NewShape(1, 3, layoutInH, layoutInW),
-		ResizeToCHW(img, layoutInW, layoutInH, layoutNorm))
+	levelScores, levelRegs, err := d.run.Run(ctx, ResizeToCHW(img, layoutInW, layoutInH, layoutNorm))
 	if err != nil {
 		return nil, err
-	}
-	defer in.Destroy()
-
-	outs := make([]ort.Value, len(layoutOutputs))
-	if err := d.sess.Run([]ort.Value{in}, outs); err != nil {
-		return nil, fmt.Errorf("layout inference: %w", err)
-	}
-	defer func() {
-		for _, o := range outs {
-			if o != nil {
-				o.Destroy()
-			}
-		}
-	}()
-
-	var levelScores, levelRegs [4][]float32
-	for i := 0; i < 4; i++ {
-		s, ok1 := outs[i].(*ort.Tensor[float32])
-		r, ok2 := outs[4+i].(*ort.Tensor[float32])
-		if !ok1 || !ok2 {
-			return nil, fmt.Errorf("layout model returned unexpected output types")
-		}
-		levelScores[i], levelRegs[i] = s.GetData(), r.GetData()
 	}
 
 	thr := float32(layoutScore)

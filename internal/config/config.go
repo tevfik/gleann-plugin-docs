@@ -9,7 +9,10 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
+	"github.com/tevfik/gleann-plugin-docs/internal/docparser"
+	"github.com/tevfik/gleann-plugin-docs/internal/oip"
 	"github.com/tevfik/gleann-plugin-docs/internal/tesseract"
 )
 
@@ -54,6 +57,23 @@ type Config struct {
 	// '+' (empty = eng).
 	TesseractLangs string `json:"tesseract_langs,omitempty"`
 
+	// Remote inference: with InferURL set, the layout and OCR models run on a
+	// server that speaks the Open Inference Protocol (see README.md). The token
+	// is a credential: it is kept at mode 0600, shown as ****** and exported
+	// to nothing.
+	InferURL            string `json:"infer_url,omitempty"`
+	InferStages         string `json:"infer_stages,omitempty"` // layout,det,rec subset (empty = all three)
+	InferToken          string `json:"infer_token,omitempty"`
+	InferTokenFile      string `json:"infer_token_file,omitempty"`
+	InferAuthHeader     string `json:"infer_auth_header,omitempty"`
+	InferAllowPlaintext bool   `json:"infer_allow_plaintext,omitempty"`
+	InferModelLayout    string `json:"infer_model_layout,omitempty"`
+	InferModelDet       string `json:"infer_model_det,omitempty"`
+	InferModelRec       string `json:"infer_model_rec,omitempty"`
+	InferTimeout        int    `json:"infer_timeout,omitempty"`         // seconds per call (0 = 60)
+	InferMaxInflight    int    `json:"infer_max_inflight,omitempty"`    // concurrent calls (0 = 4)
+	InferMaxResponseMB  int    `json:"infer_max_response_mb,omitempty"` // cap on a response (0 = 256)
+
 	// Offline never downloads missing models.
 	Offline bool `json:"offline,omitempty"`
 
@@ -69,6 +89,61 @@ type Config struct {
 	IndraLicenseAccepted bool `json:"indra_license_accepted,omitempty"`
 
 	Completed bool `json:"completed"`
+
+	// keyTouched records that the key was set in this edit, so that moving the
+	// address keeps a key the user just entered (see dropKeyOnMove).
+	keyTouched bool
+}
+
+// Redacted is what is shown in place of a key.
+const Redacted = "******"
+
+// MarshalJSON hides the key: a Config marshalled by accident (`config show`, a
+// log line, the settings revision) never carries it. Save writes the file with
+// persistJSON instead.
+func (c Config) MarshalJSON() ([]byte, error) {
+	type plain Config
+	p := plain(c)
+	if p.InferToken != "" {
+		p.InferToken = Redacted
+	}
+	return json.Marshal(p)
+}
+
+// persistJSON is the file form: the same as MarshalJSON but with the key.
+func (c *Config) persistJSON() ([]byte, error) {
+	type plain Config
+	return json.MarshalIndent((*plain)(c), "", "  ")
+}
+
+// KeyDropNotice returns the text to show when an edit that moved the remote
+// inference address removed the saved key, or left a key file in place that
+// will follow the move ("" when neither).
+func KeyDropNotice(before, after *Config) string {
+	if before.InferURL != "" && before.InferToken != "" && after.InferToken == "" && !oip.SameServer(before.InferURL, after.InferURL) {
+		return "The remote inference address changed, so the saved key was removed: it may not belong to the new server. Enter the key for the new server."
+	}
+	if before.InferURL != "" && after.InferURL != "" && !oip.SameServer(before.InferURL, after.InferURL) &&
+		(after.InferTokenFile != "" || strings.TrimSpace(os.Getenv(docparser.InferTokenFileEnv)) != "") {
+		return "The remote inference address changed, but a key file is configured (infer_token_file) and will be sent to the new server: " +
+			"it is not removed with the address. Check that the file holds the key for the new server."
+	}
+	return ""
+}
+
+// dropKeyOnMove removes the saved key from c when c moves the remote inference
+// address to another server and the key was not set in the same edit. Two
+// spellings of one address (case, default port, trailing slash) are the same
+// server and keep the key; anything unclear counts as a move, and so does
+// clearing the address (otherwise A -> none -> B would carry A's key to B). A
+// key saved before any address was set belongs to no server and stays. It
+// reports whether it dropped the key. old is the config on disk.
+func dropKeyOnMove(old, c *Config) bool {
+	if c.InferToken == "" || c.keyTouched || old.InferURL == "" || oip.SameServer(old.InferURL, c.InferURL) {
+		return false
+	}
+	c.InferToken = ""
+	return true
 }
 
 // Path returns the config file location.
@@ -111,24 +186,79 @@ func (c *Config) Validate() error {
 	if c.VLMMaxPages < 0 || c.Threads < 0 {
 		return fmt.Errorf("vlm_max_pages and threads must not be negative")
 	}
+	return c.validateInfer()
+}
+
+// validateInfer checks the remote inference settings the way the engine reads them.
+func (c *Config) validateInfer() error {
+	if c.InferURL == "" {
+		if c.InferStages != "" {
+			return fmt.Errorf("infer_stages needs infer_url")
+		}
+		return nil
+	}
+	if c.InferStages != "" {
+		stages, err := docparser.ParseStages(c.InferStages)
+		if err != nil {
+			return fmt.Errorf("infer_stages: %w", err)
+		}
+		if profile, _ := docparser.ProfileByName(c.Profile); profile.Dict == nil && contains(stages, docparser.StageRec) {
+			return fmt.Errorf("the %s profile cannot use a remote recogniser: its character list is inside the model", profile.Name)
+		}
+	} else if profile, _ := docparser.ProfileByName(c.Profile); profile.Dict == nil {
+		return fmt.Errorf("the %s profile cannot use a remote recogniser: its character list is inside the model; set infer_stages to det,layout or use the latin profile", profile.Name)
+	}
+	for key, v := range map[string]string{"infer_model_layout": c.InferModelLayout, "infer_model_det": c.InferModelDet, "infer_model_rec": c.InferModelRec} {
+		if v == "" {
+			continue
+		}
+		if _, err := oip.ParseModelRef(v); err != nil {
+			return fmt.Errorf("%s: %w", key, err)
+		}
+	}
+	for key, n := range map[string]struct{ v, lo, hi int }{
+		"infer_timeout": {c.InferTimeout, 1, 900}, "infer_max_inflight": {c.InferMaxInflight, 1, 64}, "infer_max_response_mb": {c.InferMaxResponseMB, 1, 4096},
+	} {
+		if n.v != 0 && (n.v < n.lo || n.v > n.hi) {
+			return fmt.Errorf("%s %d: want %d..%d", key, n.v, n.lo, n.hi)
+		}
+	}
+	// New checks the address, the header name and the plaintext rule without contacting the server.
+	if _, err := oip.New(oip.Options{BaseURL: c.InferURL, Token: c.InferToken, AuthHeader: c.InferAuthHeader, AllowPlaintext: c.InferAllowPlaintext}); err != nil {
+		return fmt.Errorf("infer_url: %w", err)
+	}
 	return nil
 }
 
-// Save writes the config atomically.
+// Save writes the config atomically with mode 0600 (it may hold a key). When
+// the remote inference address moves to another server, the saved key is
+// dropped first (see dropKeyOnMove); c shows that.
 func Save(c *Config) error {
+	dropKeyOnMove(Load(), c)
+	c.keyTouched = false
 	if err := c.Validate(); err != nil {
 		return err
 	}
-	data, err := json.MarshalIndent(c, "", "  ")
+	data, err := c.persistJSON()
 	if err != nil {
 		return err
 	}
 	path := Path()
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o644); err != nil {
+	f, err := os.CreateTemp(dir, filepath.Base(path)+".*.tmp") // created 0600
+	if err != nil {
+		return err
+	}
+	tmp := f.Name()
+	defer os.Remove(tmp) // no-op after the rename
+	if _, err := f.Write(data); err != nil {
+		f.Close()
+		return err
+	}
+	if err := f.Close(); err != nil {
 		return err
 	}
 	return os.Rename(tmp, path)
@@ -172,6 +302,26 @@ func (c *Config) Env() map[string]string {
 	if c.Offline {
 		env["GLEANN_DOCPARSER_OFFLINE"] = "1"
 	}
+	// The key is never exported: children inherit the environment.
+	if c.InferURL != "" {
+		for name, v := range map[string]string{
+			docparser.InferURLEnv: c.InferURL, docparser.InferStagesEnv: c.InferStages,
+			docparser.InferTokenFileEnv: c.InferTokenFile, docparser.InferAuthHeaderEnv: c.InferAuthHeader,
+			docparser.InferModelLayoutEnv: c.InferModelLayout, docparser.InferModelDetEnv: c.InferModelDet, docparser.InferModelRecEnv: c.InferModelRec,
+		} {
+			if v != "" {
+				env[name] = v
+			}
+		}
+		if c.InferAllowPlaintext {
+			env[docparser.InferAllowPlainEnv] = "1"
+		}
+		for name, n := range map[string]int{docparser.InferTimeoutEnv: c.InferTimeout, docparser.InferMaxInflightEnv: c.InferMaxInflight, docparser.InferMaxResponseEnv: c.InferMaxResponseMB} {
+			if n > 0 {
+				env[name] = fmt.Sprint(n)
+			}
+		}
+	}
 	for name, path := range map[string]string{
 		"GLEANN_ORT_LIB": c.ORTLib, "GLEANN_SOFFICE": c.SOffice, tesseract.BinEnv: c.Tesseract, "GLEANN_DOCPARSER_MODELS": c.ParserModels,
 		"GLEANN_DOCLING_MODELS": c.VLMModels, "GLEANN_INDRA_MODELS": c.IndraModels,
@@ -181,6 +331,19 @@ func (c *Config) Env() map[string]string {
 		}
 	}
 	return env
+}
+
+// RemoteStages names the stages that run on a remote inference server under
+// the effective settings (the environment first, then this config), for the
+// setup screens: with all three remote, no ONNX Runtime and no .onnx model is needed.
+func (c *Config) RemoteStages() []string {
+	env := c.Env()
+	return docparser.RemoteStagesFromEnv(func(name string) string {
+		if v, ok := os.LookupEnv(name); ok {
+			return v
+		}
+		return env[name]
+	})
 }
 
 // Apply exports Env for every variable that is not set yet and returns the

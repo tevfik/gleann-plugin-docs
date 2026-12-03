@@ -120,8 +120,8 @@ type fakeOCR struct{}
 func (fakeOCR) ParsePage(context.Context, image.Image) (string, error) {
 	return "text read by OCR from the rendered page", nil
 }
-func (fakeOCR) TableBoxes(image.Image) ([]image.Rectangle, error) { return nil, nil }
-func (fakeOCR) Close() error                                      { return nil }
+func (fakeOCR) TableBoxes(context.Context, image.Image) ([]image.Rectangle, error) { return nil, nil }
+func (fakeOCR) Close() error                                                       { return nil }
 
 // A copy-restricted PDF (pdftotext exit 3) is read by OCR when it is available,
 // and is 422 only when it is not.

@@ -19,11 +19,22 @@ type modelSet struct {
 }
 
 func modelSets() []modelSet {
+	// With remote inference configured, the selected profile needs only the
+	// files of the stages that run on this machine.
+	c := Load()
+	remote := c.RemoteStages()
+	sel, _ := docparser.ProfileByName(c.Profile)
+	layoutSet := func(p docparser.OCRProfile) []docparser.ModelSpec {
+		if len(remote) > 0 && p.Name == sel.Name {
+			return docparser.StageModelsFor(p, remote)
+		}
+		return docparser.DefaultModels(p)
+	}
 	return []modelSet{
 		{"layout-latin", "Layout + PP-OCR (latin)", "Page parser", "latin script, includes Turkish",
-			docparser.ModelDir, docparser.DefaultModels(docparser.ProfileLatin)},
+			docparser.ModelDir, layoutSet(docparser.ProfileLatin)},
 		{"layout-chinese", "Layout + PP-OCR (chinese)", "Page parser", "Chinese and English",
-			docparser.ModelDir, docparser.DefaultModels(docparser.ProfileChinese)},
+			docparser.ModelDir, layoutSet(docparser.ProfileChinese)},
 		{"granite-vlm", "Granite-Docling VLM", "Vision model", "for the Granite VLM setting",
 			docparser.VLMModelDir, docparser.VLMModels()},
 		{"indra", "Indra OCR", "Page parser", "for the indra engine",
@@ -62,6 +73,10 @@ func Catalog() *settings.Catalog {
 				ID: "onnxruntime", Name: "ONNX Runtime", Group: "Runtime",
 				Note: "runs the page parsers", Installed: ortErr == nil,
 			}}
+			if !docparser.NeedsONNXRuntimeFor(Load().RemoteStages()) {
+				out[0].Note = "not needed: every stage runs on the inference server"
+				out[0].Installed = true
+			}
 			licensed := Load().IndraLicenseAccepted
 			for _, s := range modelSets() {
 				m := settings.Model{

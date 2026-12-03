@@ -64,3 +64,35 @@ func TestSettingsMenuEditsAndValidates(t *testing.T) {
 		t.Errorf("a missing path was accepted: %v", m.err)
 	}
 }
+
+func TestSettingsMenuNeverEchoesTheKeyAndSaysWhenItIsDropped(t *testing.T) {
+	enter := tea.KeyMsg{Type: tea.KeyEnter}
+	typed := func(s string) tea.KeyMsg { return tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(s)} }
+	const key = "tui-key-0123456789"
+	m := settingsOn(t, &config.Config{Completed: true, InferURL: "https://a.example"}, "infer_token")
+	m = settingsKeys(m, enter, typed(key))
+	if v := m.View(); strings.Contains(v, key) || !strings.Contains(v, strings.Repeat("•", len(key))) {
+		t.Errorf("the edit line shows the key:\n%s", v)
+	}
+	m = settingsKeys(m, enter)
+	if c := config.Load(); c.InferToken != key || m.editing {
+		t.Fatalf("key not saved: %v (editing %v)", m.err, m.editing)
+	}
+	if v := m.View(); strings.Contains(v, key) {
+		t.Errorf("the saved key is shown:\n%s", v)
+	}
+
+	// Moving the address through the TUI removes the key and says so.
+	for i, k := range m.rows() {
+		if k == "infer_url" {
+			m.cursor = i
+		}
+	}
+	m = settingsKeys(m, enter, tea.KeyMsg{Type: tea.KeyCtrlU}, typed("https://b.example"), enter)
+	if c := config.Load(); c.InferURL != "https://b.example" || c.InferToken != "" {
+		t.Errorf("config = %+v (%v)", c, m.err)
+	}
+	if !strings.Contains(m.notice, "key was removed") {
+		t.Errorf("notice = %q", m.notice)
+	}
+}
