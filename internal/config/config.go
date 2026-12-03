@@ -9,6 +9,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+
+	"github.com/tevfik/gleann-plugin-docs/internal/tesseract"
 )
 
 // ConfigEnv overrides the config file location (used by tests).
@@ -20,10 +22,14 @@ const (
 	EnginePaddle = "paddle" // layout model + PP-OCR, downloaded when missing
 	EngineIndra  = "indra"  // Datalab Indra OCR models
 	EngineOff    = "off"    // no ONNX page parser
+
+	// EngineTesseract reads scanned pages and images with the external
+	// tesseract command (languages: TesseractLangs).
+	EngineTesseract = "tesseract"
 )
 
 // Engines lists the valid Engine values in menu order.
-var Engines = []string{EngineAuto, EnginePaddle, EngineIndra, EngineOff}
+var Engines = []string{EngineAuto, EnginePaddle, EngineIndra, EngineTesseract, EngineOff}
 
 // Profiles lists the valid PP-OCR profiles.
 var Profiles = []string{"latin", "chinese"}
@@ -44,12 +50,17 @@ type Config struct {
 	ForceVLM    bool `json:"force_vlm,omitempty"`
 	Threads     int  `json:"threads,omitempty"`
 
+	// TesseractLangs are the languages the tesseract engine reads, joined by
+	// '+' (empty = eng).
+	TesseractLangs string `json:"tesseract_langs,omitempty"`
+
 	// Offline never downloads missing models.
 	Offline bool `json:"offline,omitempty"`
 
 	// Paths that override the lookups (empty = the default).
 	ORTLib       string `json:"ort_lib,omitempty"`       // libonnxruntime
 	SOffice      string `json:"soffice,omitempty"`       // LibreOffice soffice, for .doc/.ppt/.xls
+	Tesseract    string `json:"tesseract,omitempty"`     // tesseract executable, for the tesseract engine
 	ParserModels string `json:"parser_models,omitempty"` // layout + PP-OCR models
 	VLMModels    string `json:"vlm_models,omitempty"`    // Granite-Docling VLM
 	IndraModels  string `json:"indra_models,omitempty"`  // Indra OCR models
@@ -92,6 +103,11 @@ func (c *Config) Validate() error {
 	if c.DPI != 0 && (c.DPI < 72 || c.DPI > 600) {
 		return fmt.Errorf("dpi %d: want 72..600", c.DPI)
 	}
+	if c.TesseractLangs != "" {
+		if err := tesseract.ValidLangs(c.TesseractLangs); err != nil {
+			return fmt.Errorf("tesseract_langs: %w", err)
+		}
+	}
 	if c.VLMMaxPages < 0 || c.Threads < 0 {
 		return fmt.Errorf("vlm_max_pages and threads must not be negative")
 	}
@@ -126,8 +142,13 @@ func (c *Config) Env() map[string]string {
 		env["GLEANN_DOCLING_ONNX_ENGINE"] = "indra"
 	case EnginePaddle:
 		env["GLEANN_DOCLING_ONNX"] = "1"
+	case EngineTesseract:
+		env["GLEANN_DOCLING_ONNX_ENGINE"] = "tesseract"
 	case EngineOff:
 		env["GLEANN_DOCLING_ONNX"] = "0"
+	}
+	if c.TesseractLangs != "" {
+		env[tesseract.LangsEnv] = c.TesseractLangs
 	}
 	if c.Profile != "" {
 		env["GLEANN_DOCLING_OCR_PROFILE"] = c.Profile
@@ -152,7 +173,7 @@ func (c *Config) Env() map[string]string {
 		env["GLEANN_DOCPARSER_OFFLINE"] = "1"
 	}
 	for name, path := range map[string]string{
-		"GLEANN_ORT_LIB": c.ORTLib, "GLEANN_SOFFICE": c.SOffice, "GLEANN_DOCPARSER_MODELS": c.ParserModels,
+		"GLEANN_ORT_LIB": c.ORTLib, "GLEANN_SOFFICE": c.SOffice, tesseract.BinEnv: c.Tesseract, "GLEANN_DOCPARSER_MODELS": c.ParserModels,
 		"GLEANN_DOCLING_MODELS": c.VLMModels, "GLEANN_INDRA_MODELS": c.IndraModels,
 	} {
 		if path != "" {

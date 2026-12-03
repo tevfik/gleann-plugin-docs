@@ -221,7 +221,7 @@ func (s *Server) Handler() http.Handler {
 	// Generic settings form for clients such as the gleann web UI. The server
 	// listens on loopback only and PUT is preflighted by browsers; the Host
 	// check keeps a DNS-rebound web page out too.
-	mux.Handle("/settings", config.Settings().Handler(loopbackHost))
+	mux.Handle("/settings", config.SettingsHandler(loopbackHost))
 	// Model downloads for the same clients; they outlive the request.
 	mux.Handle("/models", config.Catalog().Handler(context.Background(), loopbackHost))
 	return s.guard(mux)

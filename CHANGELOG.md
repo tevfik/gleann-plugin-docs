@@ -2,6 +2,16 @@
 
 ## [Unreleased]
 
+### Added
+- Optional Tesseract OCR engine for scanned pages: `engine: "tesseract"` (or `GLEANN_DOCLING_ONNX_ENGINE=tesseract`)
+  reads scanned PDF pages, images and pictures inside Office files with the external `tesseract` command, which
+  suits scanned documents in Turkish and other languages that the Latin PP-OCR model misreads. Languages:
+  `tesseract_langs` / `GLEANN_TESSERACT_LANGS` (default `eng`, for example `tur+eng`; letters, digits, `_` and `+`
+  only); executable: `tesseract` / `GLEANN_TESSERACT_BIN`. Both are in the config file, the TUI and the settings API (the executable is shown there read-only: set it with `config set`, the file or the variable).
+  The command runs without a shell with a per-page timeout and an output limit, and a cancelled request kills it.
+  With the engine selected and the executable missing, the plugin starts, OCR conversions fail with 503 naming the
+  executable and how to install it, and `/health` shows `"tesseract": false`. The default engine is unchanged.
+
 ## [1.5.7] — 2026-11-29
 
 ### Fixed

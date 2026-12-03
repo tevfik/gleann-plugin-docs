@@ -16,6 +16,7 @@ import (
 	"github.com/tevfik/gleann-plugin-docs/internal/config"
 	"github.com/tevfik/gleann-plugin-docs/internal/docparser"
 	"github.com/tevfik/gleann-plugin-docs/internal/indra"
+	"github.com/tevfik/gleann-plugin-docs/internal/tesseract"
 )
 
 // Hooks are the side effects the screen delegates, so tests can replace them.
@@ -245,7 +246,7 @@ func (m Model) sets() []modelSet {
 	switch m.cfg.Engine {
 	case config.EngineIndra:
 		sets = append(sets, modelSet{"Indra OCR", indra.ModelDir(), indra.Models()})
-	case config.EngineOff:
+	case config.EngineOff, config.EngineTesseract: // no models to download
 	default:
 		if p, err := docparser.ProfileByName(m.cfg.Profile); err == nil {
 			sets = append(sets, modelSet{"Layout + PP-OCR (" + p.Name + ")", docparser.ModelDir(), docparser.DefaultModels(p)})
@@ -400,6 +401,8 @@ func engineHint(e string) string {
 		return "layout + PP-OCR, downloads what is missing"
 	case config.EngineIndra:
 		return "Indra OCR, CPU, ~0.5 s/page; weights have their own license"
+	case config.EngineTesseract:
+		return "external tesseract command (set the languages under Settings)"
 	case config.EngineOff:
 		return "text layers and Office files only"
 	}
@@ -446,6 +449,14 @@ func (m Model) View() string {
 		b.WriteString("  " + WarnBadge.Render("⚠ missing ") + "libonnxruntime" + DescStyle.Render(" (press enter on Download models or set GLEANN_ORT_LIB)") + "\n")
 	} else {
 		b.WriteString("  " + SuccessBadge.Render("✓ ok      ") + "libonnxruntime runtime active\n")
+	}
+
+	if m.cfg.Engine == config.EngineTesseract {
+		if p, err := tesseract.Locate(m.cfg.Tesseract); err != nil {
+			b.WriteString("  " + WarnBadge.Render("⚠ missing ") + "tesseract" + DescStyle.Render(" ("+tesseract.InstallHint+")") + "\n")
+		} else {
+			b.WriteString("  " + SuccessBadge.Render("✓ ok      ") + "tesseract " + DescStyle.Render(p) + "\n")
+		}
 	}
 
 	sets := m.sets()
