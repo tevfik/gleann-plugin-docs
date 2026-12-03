@@ -208,7 +208,7 @@ make download-doc-models                                   # ~20 MB, SHA-256 ver
 make bench-docparser PDF=paper.pdf PAGES=1-3               # accuracy/latency against the PDF's text layer
 ```
 
-Needs `libonnxruntime` (set `GLEANN_ORT_LIB` or place it in `~/.gleann/lib`). Details, results and known
+Needs `libonnxruntime` (set `GLEANN_ORT_LIB` or place it in `~/.gleann/lib`; `models download --ort` fetches it from NuGet, `GLEANN_ORT_URL` selects a mirror). Details, results and known
 limits: [ONNX_BACKEND.md](ONNX_BACKEND.md).
 
 ## Remote inference server (optional)

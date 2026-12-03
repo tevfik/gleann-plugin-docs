@@ -26,9 +26,11 @@ The backend is **off by default**. Nothing changes for existing users until `GLE
 Requirements: `libonnxruntime` (tested with 1.26.0 and 1.31.0; looked up in `$GLEANN_ORT_LIB`, next to the
 executable, `~/.gleann/lib`, then the system library directories) and poppler (`pdftoppm`, already
 required by the plugin). `gleann-plugin-docs models download` installs the runtime too when it is
-missing: the official Microsoft 1.31.0 archive for linux arm64/amd64 or macOS arm64, SHA-256 pinned,
+missing: the official Microsoft 1.31.0 NuGet package (`microsoft.ml.onnxruntime`, the GitHub release
+URLs return 404) for linux arm64/amd64 or macOS arm64, SHA-256 pinned (about 160 MB download),
 written to `~/.gleann/lib` (`models download --ort` fetches only the runtime; the setup screen's
-"Download models" does the same). `gleann plugin install docs` runs this step for you.
+"Download models" does the same). `gleann plugin install docs` runs this step for you. Behind a firewall,
+set `GLEANN_ORT_URL` to an internal mirror or a local path of the same `.nupkg` (the pin still applies).
 
 ```bash
 make download-doc-models            # ~20 MB into ~/.gleann/models/docparser (PROFILE=latin|chinese|all)

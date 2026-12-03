@@ -35,6 +35,9 @@
   With the engine selected and the executable missing, the plugin starts, OCR conversions fail with 503 naming the
   executable and how to install it, and `/health` shows `"tesseract": false`. The default engine is unchanged.
 
+### Fixed
+- ONNX Runtime is downloaded from NuGet; the GitHub release URLs stopped working. `GLEANN_ORT_URL` points the download at a mirror or a local nupkg (the SHA-256 pin still applies).
+
 ## [1.5.7] — 2026-11-29
 
 ### Fixed
