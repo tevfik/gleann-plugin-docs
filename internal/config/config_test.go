@@ -69,3 +69,22 @@ func TestApplyIgnoresIncompleteConfig(t *testing.T) {
 		t.Errorf("applied an unfinished config: %v", set)
 	}
 }
+
+// scan_text_coverage is a number in (0,1), or 0 for the default; it reaches the engine as its variable.
+func TestScanTextCoverageKey(t *testing.T) {
+	useTemp(t)
+	for _, v := range []float64{-0.1, 1, 2} {
+		if err := Save(&Config{ScanTextCoverage: v}); err == nil {
+			t.Errorf("scan_text_coverage %v was accepted", v)
+		}
+	}
+	if err := Save(&Config{ScanTextCoverage: 0.2, Completed: true}); err != nil {
+		t.Fatal(err)
+	}
+	if got := Load().Env()["GLEANN_DOCS_SCAN_TEXT_COVERAGE"]; got != "0.2" {
+		t.Errorf("env = %q", got)
+	}
+	if _, has := (&Config{}).Env()["GLEANN_DOCS_SCAN_TEXT_COVERAGE"]; has {
+		t.Error("the default is exported")
+	}
+}

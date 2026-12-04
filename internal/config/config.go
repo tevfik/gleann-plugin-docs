@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"github.com/tevfik/gleann-plugin-docs/internal/docparser"
@@ -86,6 +87,10 @@ type Config struct {
 	InferTimeout         int    `json:"infer_timeout,omitempty"`           // seconds per call (0 = 60)
 	InferMaxInflight     int    `json:"infer_max_inflight,omitempty"`      // concurrent calls (0 = 4)
 	InferMaxResponseMB   int    `json:"infer_max_response_mb,omitempty"`   // cap on a response (0 = 256)
+
+	// ScanTextCoverage is the share of a PDF page that the text blocks of its layer may cover while the page,
+	// under a page-sized picture, is still read as a scan (0 = 0.10). See ONNX_BACKEND.md.
+	ScanTextCoverage float64 `json:"scan_text_coverage,omitempty"`
 
 	// Offline never downloads missing models.
 	Offline bool `json:"offline,omitempty"`
@@ -198,6 +203,9 @@ func (c *Config) Validate() error {
 	}
 	if c.VLMMaxPages < 0 || c.Threads < 0 {
 		return fmt.Errorf("vlm_max_pages and threads must not be negative")
+	}
+	if c.ScanTextCoverage != 0 && !(c.ScanTextCoverage > 0 && c.ScanTextCoverage < 1) {
+		return fmt.Errorf("scan_text_coverage %v: want a number between 0 and 1 (0 = the default)", c.ScanTextCoverage)
 	}
 	return c.validateInfer()
 }
@@ -327,6 +335,9 @@ func (c *Config) Env() map[string]string {
 	}
 	if c.Offline {
 		env["GLEANN_DOCPARSER_OFFLINE"] = "1"
+	}
+	if c.ScanTextCoverage > 0 {
+		env["GLEANN_DOCS_SCAN_TEXT_COVERAGE"] = strconv.FormatFloat(c.ScanTextCoverage, 'g', -1, 64)
 	}
 	// The key is never exported: children inherit the environment.
 	if c.InferURL != "" {

@@ -76,7 +76,10 @@ func TestMaskPaths(t *testing.T) {
 		{"under ~/.gleann/models", "under models"},
 		{"opened ~/docs/a.txt", "opened a.txt"},
 		{"/opt/ort", "ort"},
+		{`opened D:/x/det.onnx now`, "opened det.onnx now"},
 		// not paths
+		{"GET /v2/models/det/versions/1.2 answered 404", "GET /v2/models/det/versions/1.2 answered 404"},
+		{"GET /api/v1.0 failed", "GET /api/v1.0 failed"},
 		{"POST /v2/models/layout/infer failed", "POST /v2/models/layout/infer failed"},
 		{"GET /v2/health/ready answered 503", "GET /v2/health/ready answered 503"},
 		{`pattern a:\d+ did not match`, `pattern a:\d+ did not match`},
