@@ -25,6 +25,11 @@ const apiKey = "key-for-httpserver-tests"
 // remoteServer is the real handler chain over an engine that runs its OCR
 // models on the fake inference server (never on ONNX Runtime).
 func remoteServer(t *testing.T, fake *oiptest.Server, token string) *Server {
+	return remoteServerAt(t, fake.URL, token, "")
+}
+
+// remoteServerAt is remoteServer for any server address and infer_fallback value.
+func remoteServerAt(t *testing.T, url, token, fallback string) *Server {
 	t.Helper()
 	home := t.TempDir()
 	dict := t.TempDir()
@@ -41,7 +46,8 @@ func remoteServer(t *testing.T, fake *oiptest.Server, token string) *Server {
 		docparser.ModelDirEnv:      dict,
 		docparser.LibEnv:           filepath.Join(home, "no-libonnxruntime.so"),
 		"GLEANN_DOCPARSER_OFFLINE": "1",
-		docparser.InferURLEnv:      fake.URL,
+		docparser.InferURLEnv:      url,
+		docparser.InferFallbackEnv: fallback,
 		docparser.InferTokenEnv:    apiKey,
 		"GLEANN_PLUGIN_TOKEN":      token,
 		"GLEANN_DOCS_TOKEN":        "",

@@ -684,5 +684,5 @@ func (m *Model) localPreflight(name string) error {
 			specs = append(specs, sp)
 		}
 	}
-	return docparser.FallbackMissingError(m.dir, specs, true)
+	return docparser.FallbackMissingError(m.dir, specs, true, "gleann-plugin-docs models download --indra")
 }

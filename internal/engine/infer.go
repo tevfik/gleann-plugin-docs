@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"errors"
 	"fmt"
 	"log"
 	"os"
@@ -100,6 +101,30 @@ func (e *EIFDoclingEngine) remote() *docparser.Remote {
 	return nil
 }
 
+// explainOutage tells an operator, in the message of an outage, why no local model took over when infer_fallback is
+// error. (With local, the error already names the stage, the missing file and the remote error.)
+func (e *EIFDoclingEngine) explainOutage(err error) error {
+	if !errors.Is(err, oip.ErrInferUnavailable) {
+		return err
+	}
+	if r := e.remote(); r != nil && r.Fallback() == docparser.FallbackError {
+		return fmt.Errorf("%w (infer_fallback=error: the local models are not used; set infer_fallback=local to read pages on this machine while the server is down)", err)
+	}
+	return err
+}
+
+// fallbackStatus describes the local fallback of the page parser: its mode, and for the mode local whether the
+// files and ONNX Runtime it needs are installed.
+func (e *EIFDoclingEngine) fallbackStatus() docparser.FallbackStatus {
+	switch p := e.hybrid.(type) {
+	case *docparser.Parser:
+		return p.Fallback()
+	case *indra.Parser:
+		return p.Fallback()
+	}
+	return docparser.FallbackStatus{}
+}
+
 // noteTableFailure counts a layout failure on a digital page, whose text is
 // kept as it is; the first one is logged.
 func (e *EIFDoclingEngine) noteTableFailure(err error) {
@@ -134,9 +159,19 @@ func (e *EIFDoclingEngine) InferenceStatus() map[string]any {
 		"stages":         st.Stages,
 		"wire":           "json",
 		"table_failures": e.tableFailures.Load(),
+		// What the remote stages are right now (the readiness probe's answer) and what an outage does.
+		"remote":   "ready",
+		"fallback": r.Fallback(),
 	}
 	if !st.Ready {
 		out["reason"] = st.Reason
+		out["remote"] = "unreachable"
+	}
+	if fb := e.fallbackStatus(); fb.Mode == docparser.FallbackLocal {
+		out["fallback_ready"] = fb.Ready
+		if !fb.Ready {
+			out["fallback_missing"] = fb.Missing
+		}
 	}
 	if st.Probed {
 		out["checked_s_ago"] = int(st.CheckedAgo.Seconds())
