@@ -8,11 +8,13 @@ import (
 	"io"
 	"log"
 	"math"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -22,41 +24,69 @@ import (
 // stamped title, a header or a footer block has a short or partial text layer,
 // and so has a real cover page or a short last page. Two things separate them:
 // a scan is one (or a few strips of) raster image covering the page, and its
-// text layer covers only a small part of it. So a page needs OCR when
+// text layer covers only a small part of it. A page is a scan when
 //
 //   - it has no text at all, or
-//   - raster images cover at least scanCoverage of the page and the text blocks
-//     of its layer cover less than scanTextCoverage of the page, whatever the
-//     number of characters (a 300-character footer block under a full-page scan
-//     is a scan; a dense text page over a background picture is not), or
-//   - a coverage figure is missing and the character rule stands in for it:
-//     picture known and text blocks unknown, a layer under denseTextChars
-//     characters is a scan; picture unknown, a layer under minPageTextChars is.
+//   - raster images cover at least scanCoverage of the page and either the text
+//     blocks of its layer cover less than the cutoff (scanTextCoverage, 0.10 by
+//     default) or their coverage is unknown (the listing failed, was cut or
+//     timed out): the page is read rather than trusted.
 //
-// A page with no page-sized picture is never a scan, however short its text. A
-// scan that covers under half of its page (a receipt on A4) is not detected.
+// A page with no page-sized picture is never a scan, however short its text; if
+// the picture coverage is unknown (pdfimages or pdfinfo failed), fewer than
+// minPageTextChars characters mean a scan, the rule before this one, and the
+// document logs it once. A scan that covers under half of its page (a receipt
+// on A4) is not detected.
+//
+// Why 0.10: measured on pages that have a picture over half of them, stamps,
+// headers, footers, page numbers and filled forms over a scanned background
+// reach 0.036 at most (3x of that is the cutoff); real text pages over a
+// background and searchable scans start at 0.007 and run on from there (a
+// 500-page templated report measures 0.27 on every page, and OCR at about 5 s a
+// page would take 41 minutes); a partial earlier OCR layer (class D) overlaps
+// real pages up to 0.40, so no area cutoff can tell it from a page, and its layer
+// is kept as it was before. Below the cutoff about 6% of real thin pages (a
+// title, a divider, an index page) are read too, which is safe: the OCR text
+// keeps every line of the layer (mergeLayer).
 //
 // The numbers come from pdfimages -list (pixels over the resolution they are
 // drawn at; image, stencil and inline images count, masks do not), pdfinfo
-// (page size) and pdftotext -bbox-layout (text blocks), all of poppler-utils.
-// Each runs with a time and an output limit; when one fails the figure is
-// unknown, the fallback above applies, and the document logs it once.
-// A page that is a scan by this rule but cannot be read (no OCR, no VLM), or
-// whose OCR answers nothing, keeps its text layer.
+// (page size) and pdftotext -bbox-layout (text blocks), all of poppler-utils,
+// each with a time and an output limit.
 const (
 	// minPageTextChars is the fallback when nothing is known of a page's pictures.
 	minPageTextChars = 20
 	// scanCoverage is the share of the page area the raster images must cover.
 	scanCoverage = 0.5
-	// scanTextCoverage is the share of the page the text blocks may cover on a
-	// scan. A dense text page has blocks over 0.5 to 0.6 of it (margins aside);
-	// a footer, a stamp, a signature or a Bates block covers under 0.1; a slide
-	// with a few bullets over a photo about 0.2. A layer over a third of the page
-	// is one worth keeping; a scan whose own OCR layer is that large was already read.
-	scanTextCoverage = 0.35
-	// denseTextChars is the character rule for a page whose text blocks are unknown.
-	denseTextChars = 250
+	// defaultScanTextCoverage is the default cutoff of the share of the page the
+	// text blocks may cover on a scan.
+	defaultScanTextCoverage = 0.10
+	// ScanTextCoverageEnv overrides it (a float in (0,1); the config key is
+	// scan_text_coverage).
+	ScanTextCoverageEnv = "GLEANN_DOCS_SCAN_TEXT_COVERAGE"
+	// blockChunkPages is the most pages one block listing covers, so that its
+	// output stays far below the cap.
+	blockChunkPages = 50
 )
+
+var scanCoverageWarn sync.Once
+
+// scanTextCoverage is the text-block cutoff: GLEANN_DOCS_SCAN_TEXT_COVERAGE, a float
+// in (0,1); anything else warns once and uses the default.
+func scanTextCoverage() float64 {
+	v, ok := os.LookupEnv(ScanTextCoverageEnv)
+	if !ok || strings.TrimSpace(v) == "" {
+		return defaultScanTextCoverage
+	}
+	f, err := strconv.ParseFloat(strings.TrimSpace(v), 64)
+	if err != nil || !(f > 0 && f < 1) {
+		scanCoverageWarn.Do(func() {
+			log.Printf("[docling-eif] %s=%q is not a number between 0 and 1; using %v", ScanTextCoverageEnv, v, defaultScanTextCoverage)
+		})
+		return defaultScanTextCoverage
+	}
+	return f
+}
 
 // Limits of the poppler helpers, which run on untrusted PDFs: a 130 KB PDF can
 // make pdfimages print hundreds of megabytes. Variables so tests can lower them.
@@ -68,12 +98,17 @@ var (
 	errPopplerOutput = errors.New("output over its limit")
 )
 
+// popplerEnv is the environment of every poppler child: the C locale, so that
+// the messages the engine reads (pdftoppm's stderr) are in English.
+func popplerEnv() []string { return append(os.Environ(), "LC_ALL=C", "LANG=C") }
+
 // runLimited runs a command with a deadline and reads at most limit bytes of
 // its output; more kills it and is errPopplerOutput.
 func runLimited(ctx context.Context, limit int64, name string, args ...string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, popplerTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, name, args...)
+	cmd.Env = popplerEnv()
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		return nil, err
@@ -98,8 +133,8 @@ func runLimited(ctx context.Context, limit int64, name string, args ...string) (
 
 // pdfPageScanned reports, per page, whether the page needs OCR. pages are the
 // pdftotext texts; imgCov and textCov the picture and text-block coverage per
-// page, -1 or missing when unknown.
-func pdfPageScanned(pages []string, imgCov, textCov []float64) []bool {
+// page, -1 or missing when unknown; cutoff is the text-block cutoff.
+func pdfPageScanned(pages []string, imgCov, textCov []float64, cutoff float64) []bool {
 	known := func(c []float64, i int) (float64, bool) {
 		if i < len(c) && c[i] >= 0 {
 			return c[i], true
@@ -118,10 +153,10 @@ func pdfPageScanned(pages []string, imgCov, textCov []float64) []bool {
 			scanned[i] = n < minPageTextChars
 		case ic < scanCoverage:
 			scanned[i] = false
-		case tok:
-			scanned[i] = tc < scanTextCoverage
+		case !tok:
+			scanned[i] = true // block coverage unknown: read the page rather than trust its layer
 		default:
-			scanned[i] = n < denseTextChars
+			scanned[i] = tc < cutoff
 		}
 	}
 	return scanned
@@ -130,28 +165,13 @@ func pdfPageScanned(pages []string, imgCov, textCov []float64) []bool {
 // pdfScannedPages decides which pages of a PDF are scans (see above), logging
 // once when the poppler figures are not available.
 func pdfScannedPages(ctx context.Context, pdfPath string, pages []string) []bool {
+	name := filepath.Base(pdfPath)
 	imgCov, err := pdfImageCoverage(ctx, pdfPath, len(pages))
 	var textCov []float64
-	if err == nil {
-		first, last := 0, -1
-		for i, c := range imgCov {
-			if c >= scanCoverage && nonSpaceChars(pages[i]) > 0 {
-				if last < 0 {
-					first = i
-				}
-				last = i
-			}
-		}
-		if last >= 0 {
-			if textCov, err = pdfTextCoverage(ctx, pdfPath, first+1, last+1, len(pages)); err != nil {
-				textCov = nil
-				log.Printf("[docling-eif] %s: text block coverage unavailable (%v); pages under a full-page picture are judged by the %d-character rule", filepath.Base(pdfPath), err, denseTextChars)
-			}
-		}
+	if err != nil {
+		imgCov = nil
+		log.Printf("[docling-eif] %s: picture coverage unavailable (%v); pages are judged by the %d-character rule", name, err, minPageTextChars)
 	} else {
-		log.Printf("[docling-eif] %s: picture coverage unavailable (%v); pages are judged by the %d-character rule", filepath.Base(pdfPath), err, minPageTextChars)
-	}
-	if err == nil {
 		unknown := 0
 		for _, c := range imgCov {
 			if c < 0 {
@@ -159,10 +179,40 @@ func pdfScannedPages(ctx context.Context, pdfPath string, pages []string) []bool
 			}
 		}
 		if unknown > 0 {
-			log.Printf("[docling-eif] %s: the size of %d page(s) is unknown; they are judged by the %d-character rule", filepath.Base(pdfPath), unknown, minPageTextChars)
+			log.Printf("[docling-eif] %s: the size of %d page(s) is unknown; they are judged by the %d-character rule", name, unknown, minPageTextChars)
+		}
+		// Text blocks are measured for the pages that passed the picture gate,
+		// in runs of at most blockChunkPages; a run that fails leaves its pages
+		// unknown, which makes them scans.
+		textCov = make([]float64, len(pages))
+		for i := range textCov {
+			textCov[i] = -1
+		}
+		failed := 0
+		for i := 0; i < len(pages); {
+			if !(imgCov[i] >= scanCoverage && nonSpaceChars(pages[i]) > 0) {
+				i++
+				continue
+			}
+			j := i
+			for j+1 < len(pages) && j+1-i < blockChunkPages && imgCov[j+1] >= scanCoverage && nonSpaceChars(pages[j+1]) > 0 {
+				j++
+			}
+			cov, cerr := pdfTextCoverage(ctx, pdfPath, i+1, j+1, len(pages))
+			if cerr != nil {
+				failed += j - i + 1
+				if failed == j-i+1 {
+					log.Printf("[docling-eif] %s: text block coverage unavailable (%v); pages under a full-page picture are read as scans", name, cerr)
+				}
+			} else {
+				for k := i; k <= j; k++ {
+					textCov[k] = cov[k]
+				}
+			}
+			i = j + 1
 		}
 	}
-	return pdfPageScanned(pages, imgCov, textCov)
+	return pdfPageScanned(pages, imgCov, textCov, scanTextCoverage())
 }
 
 // pdfImageCoverage returns, per page (1..n), the share of the page area that
@@ -303,45 +353,44 @@ func parseTextCoverage(out []byte, first, n int) []float64 {
 	return cov
 }
 
-// layerSurvives reports whether a page that is a scan by the rule above but has
-// a text layer keeps that layer when its OCR fails with err. Losing the picture
-// part silently is the lesser evil only when the layer is substantial (at least
-// denseTextChars characters: the page reads as it did before OCR was asked
-// for); a thin layer (a stamped title, a header) is not the page, so the
-// failure ends the conversion. An outage always does: it is retryable, and the
-// page would be read once the server is back.
-func layerSurvives(layer string, err error) bool {
-	return nonSpaceChars(layer) >= denseTextChars && !fatalOCR(err) &&
-		!errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded)
-}
-
-func logLayerKept(pdfPath string, page int, err error) {
-	log.Printf("[docling-eif] %s: page %d: OCR failed (%v); its text layer is kept and the picture content is not read", filepath.Base(pdfPath), page, err)
-}
-
 // mergeLayer joins the OCR text of a scanned page with its own text layer. The
-// reading of the picture is the page; the layer is kept when OCR found nothing,
-// and next to a reading shorter than the layer (a partial reading must not
-// lose a footer or a stamp that only the layer has).
+// reading of the picture is the page and comes first; the lines of the layer
+// whose text (whitespace collapsed, case folded) the reading does not already
+// contain follow it. A layer line is never replaced by OCR text and never
+// dropped, only not duplicated. When OCR read nothing the layer is the page.
 func mergeLayer(layer, md string) string {
 	layer = strings.TrimSpace(layer)
-	switch {
-	case nonSpaceChars(layer) == 0:
+	if nonSpaceChars(layer) == 0 {
 		return md
-	case nonSpaceChars(md) == 0:
-		return promoteNumberedHeadings(layer)
-	case nonSpaceChars(md) < nonSpaceChars(layer):
-		return strings.TrimSpace(md) + "\n\n" + layer
 	}
-	return md
+	if nonSpaceChars(md) == 0 {
+		return promoteNumberedHeadings(layer)
+	}
+	have := normalizeLine(md)
+	var extra []string
+	for _, line := range strings.Split(layer, "\n") {
+		if n := normalizeLine(line); n != "" && !strings.Contains(have, n) {
+			extra = append(extra, strings.TrimSpace(line))
+		}
+	}
+	if len(extra) == 0 {
+		return md
+	}
+	return strings.TrimSpace(md) + "\n\n" + strings.Join(extra, "\n")
 }
 
-// limitedBuffer keeps the first 4 KB written to it (the stderr of a helper).
+func normalizeLine(s string) string {
+	return strings.ToLower(strings.Join(strings.Fields(s), " "))
+}
+
+// limitedBuffer keeps the last 4 KB written to it (the stderr of a helper): the
+// message that says why it failed comes after whatever it warned about first.
 type limitedBuffer struct{ b []byte }
 
 func (l *limitedBuffer) Write(p []byte) (int, error) {
-	if room := 4096 - len(l.b); room > 0 {
-		l.b = append(l.b, p[:min(len(p), room)]...)
+	l.b = append(l.b, p...)
+	if len(l.b) > 4096 {
+		l.b = append([]byte(nil), l.b[len(l.b)-4096:]...)
 	}
 	return len(p), nil
 }

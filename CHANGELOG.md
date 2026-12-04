@@ -60,12 +60,15 @@
 - A scanned PDF page whose text layer is a few words (a stamped title, a header) or a footer block was taken for a text
   page and never read by OCR, so the upload succeeded with most of the page missing. A page is now a scan when it has
   no text, or when raster images (images, 1-bit stencils and inline images count) cover at least half of it and its text
-  blocks cover under 35% of it, whatever the number of characters. A real cover page or short last page without a
-  page-sized picture keeps its text and is not read; neither does a dense text page over a background picture. A page
-  read as a scan keeps its text layer when OCR reads nothing or less (next to the reading), and when OCR fails on a
-  substantial layer (250 characters or more). `pdfinfo`, `pdfimages` and `pdftotext -bbox-layout` run with a 30 s
-  deadline and an output cap; when one fails the old 20-character rule applies to that document and the log says so.
-  A scan that covers under half of its page is still not detected. See ONNX_BACKEND.md.
+  blocks cover under 10% of it (`GLEANN_DOCS_SCAN_TEXT_COVERAGE`, config key `scan_text_coverage`), or the blocks cannot
+  be measured. The cutoff is three times the largest value measured on stamps, headers, footers and forms over a scan
+  (3.6%) and reads none of a 500-page templated report. A real cover page, short last page or dense page over a
+  background without a page-sized picture keeps its text and is not read. A scan returns the OCR text plus the layer
+  lines that OCR does not contain (never replaced, never duplicated), or the layer when OCR reads nothing.
+  `pdfinfo`, `pdfimages` and `pdftotext -bbox-layout` run in the C locale with a 30 s deadline and an output cap (the
+  block listing in runs of 50 pages); when the picture figure is unknown the old 20-character rule applies to that
+  document and the log says so. Known limits: a page whose earlier OCR layer covers only part of it keeps its layer,
+  and a scan covering under half of its page is not detected. See ONNX_BACKEND.md.
 - A scanned page, or a picture in an Office file, that a stage failed to read no longer disappears from a successful
   conversion. A local fallback that opens and then fails to run is a 503; any other failure (a malformed answer, an
   Indra page over the order limit without a local order model, a failed render) is a 422 naming the page. The
@@ -74,6 +77,9 @@
   `/health` request).
 
 ### Changed
+- A scanned page with a thin text layer over a page-covering picture (for example a slide with a short title over a
+  photo) now fails when OCR fails, with the class of the failure (422, 503 or 500); earlier versions returned its text
+  layer and the upload succeeded without the picture's content.
 - Status codes by whose fault a failed read is. 422 stays for "this document cannot be read": a damaged PDF, a stage that answers 400, 413, 415 or 422 for the
   input (this includes a standalone picture, which used to give 500), a picture that does not decode. A failure of the
   service is now 500 (`ErrInternal`): a VLM that cannot load, a full disk (pdftoppm is judged by its message, not only

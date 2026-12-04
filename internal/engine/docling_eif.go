@@ -551,7 +551,9 @@ func envTrue(name string) bool {
 // pdfPageTexts returns the text layer of every page (pdftotext separates pages
 // with a form feed).
 func pdfPageTexts(ctx context.Context, pdfPath string) ([]string, error) {
-	out, err := exec.CommandContext(ctx, "pdftotext", pdfPath, "-").Output()
+	cmd := exec.CommandContext(ctx, "pdftotext", pdfPath, "-")
+	cmd.Env = popplerEnv()
+	out, err := cmd.Output()
 	if err != nil {
 		return nil, err
 	}
@@ -666,6 +668,7 @@ func renderPDFPagesDPI(ctx context.Context, pdfPath string, first, last, dpi int
 	}
 	args = append(args, pdfPath, filepath.Join(tmpDir, "page"))
 	cmd := exec.CommandContext(ctx, "pdftoppm", args...)
+	cmd.Env = popplerEnv()
 	var stderr limitedBuffer
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
@@ -770,12 +773,7 @@ func (e *EIFDoclingEngine) convertPDF(ctx context.Context, pdfPath string) (stri
 						return "", 0, ctx.Err()
 					}
 					log.Printf("[docling-eif] warning: failed page %d: %v", idx+1, errs[k])
-					if layerSurvives(pages[idx], errs[k]) {
-						logLayerKept(pdfPath, idx+1, errs[k])
-						mds[k] = ""
-					} else {
-						return "", 0, pageFailure(errs[k], fmt.Sprintf("OCR failed on page %d of %s", idx+1, filepath.Base(pdfPath)))
-					}
+					return "", 0, pageFailure(errs[k], fmt.Sprintf("OCR failed on page %d of %s", idx+1, filepath.Base(pdfPath)))
 				}
 				mds[k] = mergeLayer(pages[idx], mds[k])
 				if err := chargeText(ob, mds[k]); err != nil {
@@ -819,11 +817,7 @@ func (e *EIFDoclingEngine) convertPDF(ctx context.Context, pdfPath string) (stri
 		}
 		if err != nil {
 			log.Printf("[docling-eif] warning: failed page %d: %v", i+1, err)
-			if !layerSurvives(t, err) {
-				return "", 0, pageFailure(err, fmt.Sprintf("OCR failed on page %d of %s", i+1, filepath.Base(pdfPath)))
-			}
-			logLayerKept(pdfPath, i+1, err)
-			md = ""
+			return "", 0, pageFailure(err, fmt.Sprintf("OCR failed on page %d of %s", i+1, filepath.Base(pdfPath)))
 		}
 		md = mergeLayer(t, md)
 		if err := chargeText(ob, md); err != nil {

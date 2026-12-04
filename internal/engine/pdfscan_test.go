@@ -21,6 +21,7 @@ type testPDFPage struct {
 	text   string
 	pic    string
 	footer string
+	fields int // N small filled-in form fields in a grid
 }
 
 // buildTestPDF writes a small valid PDF (letter pages, an 8x8 gray image stretched over the page when asked)
@@ -58,6 +59,9 @@ func buildTestPDF(t *testing.T, pages ...testPDFPage) string {
 				fmt.Fprintf(&c, "(%s) Tj T*\n", line)
 			}
 			c.WriteString("ET\n")
+		}
+		for i := 0; i < p.fields; i++ {
+			fmt.Fprintf(&c, "BT /F1 9 Tf %d %d Td (Field %d: value %d) Tj ET\n", 72+(i%2)*250, 640-(i/2)*30, i, i*7)
 		}
 		if p.footer != "" {
 			c.WriteString("BT /F1 8 Tf 10 TL 72 80 Td\n")
@@ -98,14 +102,20 @@ const (
 	coverText = "Annual Report 2024"
 )
 
-// denseBody is a page of body text: 55 lines of 100 characters, which covers over half of a letter page.
-func denseBody() string {
+// textLines is n lines of 100 characters of body text.
+func textLines(n int) string {
 	line := strings.Repeat("A real text page holds a lot of words in every line. ", 2)[:100]
-	return strings.TrimSpace(strings.Repeat(line+"\n", 55))
+	return strings.TrimSpace(strings.Repeat(line+"\n", n))
 }
 
 // footerBlock is a 3-line disclaimer of about 300 characters: a block at the foot of the page.
-var footerBlock = strings.TrimSpace(strings.Repeat("This copy is confidential and may not be shared outside the company.\n", 5)[:312])
+var footerBlock = func() string {
+	var b strings.Builder
+	for i := 1; i <= 5; i++ {
+		fmt.Fprintf(&b, "Confidential notice %d: this copy may not be shared outside the company.\n", i)
+	}
+	return strings.TrimSpace(b.String())
+}()
 
 func has(list []int, n int) bool {
 	for _, v := range list {
@@ -116,24 +126,40 @@ func has(list []int, n int) bool {
 	return false
 }
 
-// The decision runs on the real poppler tools and real PDFs: only the page reader is a fake.
+// blockCoverage is the text-block coverage of the first page of a generated PDF, from the real pdftotext.
+func blockCoverage(t *testing.T, pdf string) float64 {
+	t.Helper()
+	cov, err := pdfTextCoverage(t.Context(), pdf, 1, 1, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return cov[0]
+}
+
+// The decision runs on the real poppler tools and real PDFs: only the page reader is a fake. The pages
+// are the classes the cutoff was measured on: stamps, headers, footers, page numbers and forms over a scan
+// (block coverage under 0.04) are read; text pages over a background, a templated report page (about 0.27)
+// and a plain text page are not.
 func TestScannedPageDecisionOnRealPDFs(t *testing.T) {
-	body := denseBody()
+	templated := textLines(18)
 	cases := []struct {
 		name  string
 		pages []testPDFPage
 		ocr   []int // 1-based pages that must go to the page reader
 	}{
-		{"scan with a stamped title", []testPDFPage{{stampText, "image", ""}}, []int{1}},
-		{"scan with no text layer", []testPDFPage{{"", "image", ""}}, []int{1}},
-		{"1-bit stencil scan with a stamped title", []testPDFPage{{stampText, "stencil", ""}}, []int{1}},
-		{"inline image scan with a stamped title", []testPDFPage{{stampText, "inline", ""}}, []int{1}},
-		{"scan with a 312-character footer block", []testPDFPage{{"", "image", footerBlock}}, []int{1}},
-		{"scan with a title and a footer block", []testPDFPage{{stampText, "stencil", footerBlock}}, []int{1}},
-		{"cover page with real text", []testPDFPage{{coverText, "", ""}}, nil},
-		{"short last page", []testPDFPage{{body, "", ""}, {"- 12 -", "", ""}}, nil},
-		{"dense text page over a background picture", []testPDFPage{{body, "image", ""}}, nil},
-		{"mixed", []testPDFPage{{coverText, "", ""}, {stampText, "image", ""}, {body, "", ""}, {"", "stencil", ""}, {"- 5 -", "", ""}, {body, "inline", ""}}, []int{2, 4}},
+		{"stamp scan", []testPDFPage{{text: stampText, pic: "image"}}, []int{1}},
+		{"scan with no text layer", []testPDFPage{{pic: "image"}}, []int{1}},
+		{"1-bit stencil scan with a stamped title", []testPDFPage{{text: stampText, pic: "stencil"}}, []int{1}},
+		{"inline image scan with a stamped title", []testPDFPage{{text: stampText, pic: "inline"}}, []int{1}},
+		{"footer scan", []testPDFPage{{pic: "image", footer: footerBlock}}, []int{1}},
+		{"header and footer scan", []testPDFPage{{text: stampText, pic: "stencil", footer: footerBlock}}, []int{1}},
+		{"form scan with 16 filled fields", []testPDFPage{{pic: "image", fields: 16}}, []int{1}},
+		{"page number scan", []testPDFPage{{footer: "- 12 -", pic: "image"}}, []int{1}},
+		{"cover page with real text", []testPDFPage{{text: coverText}}, nil},
+		{"short last page", []testPDFPage{{text: textLines(55)}, {text: "- 12 -"}}, nil},
+		{"dense text page over a background picture", []testPDFPage{{text: textLines(55), pic: "image"}}, nil},
+		{"templated report page over a background", []testPDFPage{{text: templated, pic: "image"}}, nil},
+		{"mixed", []testPDFPage{{text: coverText}, {text: stampText, pic: "image"}, {text: templated}, {pic: "stencil"}, {text: "- 5 -"}, {text: templated, pic: "inline"}}, []int{2, 4}},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -144,32 +170,37 @@ func TestScannedPageDecisionOnRealPDFs(t *testing.T) {
 			if err != nil || n != len(c.pages) {
 				t.Fatalf("pages = %d, err = %v", n, err)
 			}
-			if reads.calls != len(c.ocr) || strings.Count(md, "OCR-READ ") != 80*len(c.ocr) {
+			if reads.calls != len(c.ocr) || strings.Count(md, "OCR-READ") != 80*len(c.ocr) {
 				t.Errorf("OCR ran %d times, want %d (pages %v)", reads.calls, len(c.ocr), c.ocr)
 			}
 			for i, p := range c.pages {
-				if p.text != "" && !has(c.ocr, i+1) && !strings.Contains(squash(md), squash(strings.SplitN(p.text, "\n", 2)[0])) {
+				if p.text != "" && !strings.Contains(squash(md), squash(strings.SplitN(p.text, "\n", 2)[0])) {
 					t.Errorf("page %d lost its text layer", i+1)
 				}
 			}
 		})
 	}
+	// The templated fixture really sits where the 500-page report measured (0.27), above the cutoff.
+	if c := blockCoverage(t, buildTestPDF(t, testPDFPage{text: templated, pic: "image"})); c < 0.2 || c > 0.33 {
+		t.Errorf("the templated page measures %v, want about 0.27", c)
+	}
 }
 
-// A page that is read as a scan keeps its text layer when OCR has nothing to say, and keeps what only the
-// layer holds next to a partial reading.
-func TestScannedPageKeepsItsLayerWhenOCRReadsLess(t *testing.T) {
+// A page read as a scan keeps every line of its text layer: OCR text first, then the layer lines that the
+// OCR text does not contain, never twice. An empty reading leaves the layer.
+func TestScannedPageMergesItsLayerWithoutDuplicates(t *testing.T) {
 	t.Setenv("GLEANN_DOCLING_VLM", "0")
-	slide := "Quarterly results: revenue up 12 percent" // 40 characters of real text over a full-page photo
 	cases := []struct {
 		name  string
 		page  testPDFPage
 		reads string
-		want  []string
+		want  map[string]int // text -> exactly this many times in the page
 	}{
-		{"thin slide, OCR reads nothing", testPDFPage{slide, "image", ""}, "", []string{"Quarterly results"}},
-		{"footer only, OCR reads a short body", testPDFPage{"", "image", footerBlock}, "THE-BODY", []string{"THE-BODY", "confidential"}},
-		{"footer, OCR reads nothing", testPDFPage{"", "image", footerBlock}, "", []string{"confidential"}},
+		{"a divider over a background; OCR read the title too", testPDFPage{text: "Chapter 3: Results", pic: "image"}, "chapter 3: RESULTS\nthe body", map[string]int{"chapter 3": 1}},
+		{"a divider; OCR missed the title", testPDFPage{text: "Chapter 3: Results", pic: "image"}, "the body", map[string]int{"the body": 1, "Chapter 3: Results": 1}},
+		{"a slide, OCR reads nothing", testPDFPage{text: "Quarterly results: revenue up", pic: "image"}, "", map[string]int{"Quarterly results": 1}},
+		{"a footer scan; OCR reads a short body", testPDFPage{pic: "image", footer: footerBlock}, "THE-BODY", map[string]int{"THE-BODY": 1, "notice 3": 1, "notice 5": 1}},
+		{"a footer scan; OCR reads nothing", testPDFPage{pic: "image", footer: footerBlock}, "", map[string]int{"notice 1": 1, "notice 5": 1}},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -179,57 +210,141 @@ func TestScannedPageKeepsItsLayerWhenOCRReadsLess(t *testing.T) {
 			if err != nil || reads.calls != 1 {
 				t.Fatalf("calls = %d, err = %v", reads.calls, err)
 			}
-			for _, w := range c.want {
-				if !strings.Contains(md, w) {
-					t.Errorf("%q is missing: %q", w, md)
+			for w, n := range c.want {
+				if got := strings.Count(strings.ToLower(md), strings.ToLower(w)); got != n {
+					t.Errorf("%q appears %d times, want %d: %q", w, got, n, md)
 				}
 			}
 		})
 	}
 }
 
-// When OCR fails on a page that has a text layer: a substantial layer is kept (the page reads as it did before
-// OCR was asked for) and logged; a thin one (a title, a header) ends the conversion with the class of the
-// failure; an outage always ends it, because it is retryable.
-func TestScannedPageOCRFailureWithALayer(t *testing.T) {
-	t.Setenv("GLEANN_DOCLING_VLM", "0")
-	badInput := &oip.StatusError{Code: 400, Msg: "bad input"}
-	outage := fmt.Errorf("%w: down", oip.ErrInferUnavailable)
-	cases := []struct {
-		name    string
-		page    testPDFPage
-		failure error
-		want    error // nil: the layer is kept
-	}{
-		{"substantial layer, input refused", testPDFPage{"", "image", footerBlock}, badInput, nil},
-		{"substantial layer, stage fails", testPDFPage{"", "image", footerBlock}, &oip.StatusError{Code: 500}, nil},
-		{"thin layer, input refused", testPDFPage{stampText, "image", ""}, badInput, ErrPageUnreadable},
-		{"thin layer, local failure", testPDFPage{stampText, "image", ""}, errors.New("ort: run failed"), ErrInternal},
-		{"substantial layer, outage", testPDFPage{"", "image", footerBlock}, outage, ErrBackendUnavailable},
-		{"thin layer, outage", testPDFPage{stampText, "image", ""}, outage, ErrBackendUnavailable},
+func TestMergeLayer(t *testing.T) {
+	cases := [][3]string{
+		{"Title\nBody line", "title body line and more", "title body line and more"},
+		{"Title\nSecond line", "Title\nonly this", "Title\nonly this\n\nSecond line"},
+		{"", "ocr", "ocr"},
+		{"  \n ", "ocr", "ocr"},
+		{"just the layer", "  ", "just the layer"},
 	}
 	for _, c := range cases {
-		t.Run(c.name, func(t *testing.T) {
-			pdf := buildTestPDF(t, c.page)
-			logs := captureLogs(t)
-			reads := &pageOCR{read: func(int) (string, error) { return "", c.failure }}
-			md, _, err := (&EIFDoclingEngine{hybrid: reads}).Convert(t.Context(), pdf)
-			if c.want == nil {
-				if err != nil || !strings.Contains(md, "confidential") || !strings.Contains(logs.String(), "text layer is kept") {
-					t.Fatalf("md = %q, err = %v, log = %s", md, err, logs)
+		if got := mergeLayer(c[0], c[1]); got != c[2] {
+			t.Errorf("mergeLayer(%q, %q) = %q, want %q", c[0], c[1], got, c[2])
+		}
+	}
+}
+
+// A page read as a scan whose OCR fails ends the conversion, whatever the length of its text layer: never a
+// 200 that holds only the layer. The class is the failure's own.
+func TestScannedPageOCRFailureNeverReturnsTheLayer(t *testing.T) {
+	t.Setenv("GLEANN_DOCLING_VLM", "0")
+	pages := map[string]testPDFPage{
+		"footer scan":      {pic: "image", footer: footerBlock},
+		"thin layer":       {text: stampText, pic: "image"},
+		"slide over photo": {text: "Quarterly results: revenue up", pic: "image"},
+	}
+	failures := []struct {
+		name string
+		err  error
+		want error
+	}{
+		{"stage 500", &oip.StatusError{Code: 500, Msg: "CUDA out of memory"}, ErrBackendUnavailable},
+		{"malformed answer", fmt.Errorf("det: %w: the response is not valid JSON", oip.ErrBadResponse), ErrBackendUnavailable},
+		{"local ORT error", errors.New("layout inference: ort: run failed"), ErrInternal},
+		{"stage 400", &oip.StatusError{Code: 400, Msg: "bad input"}, ErrPageUnreadable},
+		{"outage", fmt.Errorf("%w: down", oip.ErrInferUnavailable), ErrBackendUnavailable},
+	}
+	for pname, page := range pages {
+		for _, f := range failures {
+			t.Run(pname+"/"+f.name, func(t *testing.T) {
+				pdf := buildTestPDF(t, page)
+				reads := &pageOCR{read: func(int) (string, error) { return "", f.err }}
+				md, _, err := (&EIFDoclingEngine{hybrid: reads}).Convert(t.Context(), pdf)
+				if md != "" || !errors.Is(err, f.want) {
+					t.Fatalf("md = %q, err = %v; want %v", md, err, f.want)
 				}
-				return
-			}
-			if !errors.Is(err, c.want) || md != "" {
-				t.Fatalf("md = %q, err = %v; want %v", md, err, c.want)
-			}
-		})
+			})
+		}
+	}
+}
+
+// With the block listing unknown (here: over its cap) a page under a full-page picture is read, not trusted.
+func TestUnknownBlockCoverageReadsThePage(t *testing.T) {
+	pdf := buildTestPDF(t, testPDFPage{text: textLines(18), pic: "image"})
+	t.Setenv("GLEANN_DOCLING_VLM", "0")
+	old := textBlocksLimit
+	t.Cleanup(func() { textBlocksLimit = old })
+	textBlocksLimit = 100
+	logs := captureLogs(t)
+	reads := &pageOCR{read: func(int) (string, error) { return "OCR-READ", nil }}
+	md, _, err := (&EIFDoclingEngine{hybrid: reads}).Convert(t.Context(), pdf)
+	if err != nil || reads.calls != 1 || !strings.Contains(md, "OCR-READ") || strings.Count(logs.String(), "text block coverage unavailable") != 1 {
+		t.Fatalf("calls = %d, md = %.40q, err = %v, log = %s", reads.calls, md, err, logs)
+	}
+}
+
+// The block listing is asked for runs of the pages that passed the picture gate, at most blockChunkPages
+// at a time, so that a long templated PDF stays far below the cap: 120 such pages in one listing exceed
+// the lowered cap, in runs they fit, and none of them is read.
+func TestBlockListingIsChunked(t *testing.T) {
+	pages := make([]testPDFPage, 120)
+	for i := range pages {
+		pages[i] = testPDFPage{text: textLines(40), pic: "image"}
+	}
+	pdf := buildTestPDF(t, pages...)
+	whole, err := runLimited(t.Context(), 1<<30, "pdftotext", "-bbox-layout", pdf, "-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := textBlocksLimit
+	t.Cleanup(func() { textBlocksLimit = old })
+	textBlocksLimit = int64(len(whole)) * 3 / 4 // under the whole listing, over any run of blockChunkPages
+	texts, err := pdfPageTexts(t.Context(), pdf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	logs := captureLogs(t)
+	scanned := pdfScannedPages(t.Context(), pdf, texts)
+	for i, sc := range scanned {
+		if sc {
+			t.Fatalf("page %d is read as a scan; log = %s", i+1, logs)
+		}
+	}
+	if strings.Contains(logs.String(), "unavailable") {
+		t.Errorf("log = %s", logs)
+	}
+}
+
+// The cutoff can be set; a bad value warns once and the default stands.
+func TestScanTextCoverageOverride(t *testing.T) {
+	templated := buildTestPDF(t, testPDFPage{text: textLines(18), pic: "image"})
+	t.Setenv("GLEANN_DOCLING_VLM", "0")
+	read := func() int {
+		reads := &pageOCR{read: func(int) (string, error) { return "OCR-READ", nil }}
+		if _, _, err := (&EIFDoclingEngine{hybrid: reads}).Convert(t.Context(), templated); err != nil {
+			t.Fatal(err)
+		}
+		return reads.calls
+	}
+	t.Setenv(ScanTextCoverageEnv, "")
+	if n := read(); n != 0 {
+		t.Errorf("default cutoff: %d reads of a templated page", n)
+	}
+	t.Setenv(ScanTextCoverageEnv, "0.9")
+	if n := read(); n != 1 {
+		t.Errorf("cutoff 0.9: %d reads, want 1", n)
+	}
+	for _, bad := range []string{"abc", "0", "1", "-0.2", "2"} {
+		t.Setenv(ScanTextCoverageEnv, bad)
+		if got := scanTextCoverage(); got != defaultScanTextCoverage {
+			t.Errorf("%q gave %v", bad, got)
+		}
 	}
 }
 
 // Without a reader a scan-like page with text keeps its text layer instead of being dropped.
 func TestScannedPageWithTextKeptWithoutReader(t *testing.T) {
-	pdf := buildTestPDF(t, testPDFPage{stampText, "image", ""})
+	pdf := buildTestPDF(t, testPDFPage{text: stampText, pic: "image"})
 	t.Setenv("GLEANN_DOCLING_VLM", "0")
 	md, _, err := (&EIFDoclingEngine{}).Convert(t.Context(), pdf)
 	if err != nil || !strings.Contains(md, "RECEIVED") {
@@ -239,6 +354,7 @@ func TestScannedPageWithTextKeptWithoutReader(t *testing.T) {
 
 func TestPdfPageScannedRule(t *testing.T) {
 	dense := strings.Repeat("word ", 100)
+	const cut = 0.10
 	cases := []struct {
 		name string
 		text string
@@ -249,20 +365,21 @@ func TestPdfPageScannedRule(t *testing.T) {
 		{"empty", "", []float64{0}, nil, true},
 		{"empty, nothing known", "  \n", nil, nil, true},
 		{"short, covered, small block", stampText, []float64{0.97}, []float64{0.01}, true},
+		{"stamp class maximum", stampText, []float64{0.97}, []float64{0.036}, true},
 		{"dense text, covered, small block (a footer)", dense, []float64{0.97}, []float64{0.08}, true},
-		{"dense text, covered, big blocks", dense, []float64{0.97}, []float64{0.6}, false},
-		{"short, covered, blocks over the limit", stampText, []float64{1}, []float64{0.4}, false},
+		{"templated page", dense, []float64{0.97}, []float64{0.267}, false},
+		{"at the cutoff", stampText, []float64{1}, []float64{0.10}, false},
 		{"short, partial picture", stampText, []float64{0.3}, []float64{0.01}, false},
 		{"short, no picture", stampText, []float64{0}, []float64{0.01}, false},
-		{"covered, blocks unknown: dense layer", dense, []float64{1}, nil, false},
-		{"covered, blocks unknown: short layer", stampText, []float64{1}, []float64{-1}, true},
+		{"covered, blocks unknown", dense, []float64{1}, nil, true},
+		{"covered, blocks unknown (-1)", dense, []float64{1}, []float64{-1}, true},
 		{"picture unknown, 19 chars", "1234567890123456789", []float64{-1}, nil, true},
 		{"picture unknown, 20 chars", "12345678901234567890", []float64{-1}, nil, false},
 		{"no info, 19 chars", "1234567890123456789", nil, nil, true},
 		{"no info, 30 chars", stampText + "xxxxxxxx", nil, nil, false},
 	}
 	for _, c := range cases {
-		if got := pdfPageScanned([]string{c.text}, c.img, c.txt)[0]; got != c.want {
+		if got := pdfPageScanned([]string{c.text}, c.img, c.txt, cut)[0]; got != c.want {
 			t.Errorf("%s: scanned = %v, want %v", c.name, got, c.want)
 		}
 	}
@@ -316,7 +433,7 @@ func TestPopplerHelpersAreBounded(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("shell script tools")
 	}
-	pdf := buildTestPDF(t, testPDFPage{stampText, "image", ""})
+	pdf := buildTestPDF(t, testPDFPage{text: stampText, pic: "image"})
 	fake := func(name, body string) {
 		dir := t.TempDir()
 		if err := os.WriteFile(filepath.Join(dir, name), []byte("#!/bin/sh\n"+body+"\n"), 0o755); err != nil {

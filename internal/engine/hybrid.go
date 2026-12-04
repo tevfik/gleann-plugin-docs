@@ -296,7 +296,8 @@ func fatalOCR(err error) bool {
 //     a local model that fails to run, a stage that answers 405 or 409) is
 //     ErrInternal (500).
 //
-// A page with a usable text layer does not always come here: see layerSurvives.
+// A scanned page fails whatever the length of its text layer: the layer is not
+// returned in place of a page that could not be read.
 func pageFailure(err error, what string) error {
 	switch {
 	case err == nil:

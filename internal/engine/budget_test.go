@@ -22,6 +22,8 @@ var budgetExemptions = map[string]string{
 	"headings.go:promoteNumberedHeadings:strings.Join": "re-joins the lines of a page whose text was already charged; same size",
 	"xls.go:isDateFormat:strings.Builder":              "scratch for one number-format string, bounded by the workbook's format record (input)",
 	"xls.go:readSST:strings.Builder":                   "scratch for one shared string, bounded by its record (input); the sheet text is charged when rendered",
+	"pdfscan.go:mergeLayer:strings.Join":               "the OCR text plus lines of the same page's text layer, at most their sum; convertPDF charges the merged page",
+	"pdfscan.go:normalizeLine:strings.Join":            "collapses whitespace of one line for a comparison; never kept",
 	"pdftable.go:text:strings.Join":                    "words of one text line, bounded by the page; the page result is charged by convertPDF",
 	"pdftable.go:spliceTables:strings.Join":            "working copy of one page, bounded by page geometry; convertPDF charges the page result to the document budget",
 	"pptx.go:pptxPara:strings.Builder":                 "text of one paragraph, copied 1:1 from XML already charged to the zip budget; the table/body writes are charged",
