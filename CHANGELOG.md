@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Changed
+- Minimum Go is now 1.27 (`go 1.27.0`, `toolchain go1.27.4`). Darwin binaries need macOS 13 or later. `go install`
+  needs Go 1.27; with `GOTOOLCHAIN=auto` (the default) an older Go fetches it by itself.
+
 ## [1.7.0] — 2026-12-04
 
 ### Added
