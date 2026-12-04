@@ -22,6 +22,7 @@ func TestServiceFailuresAreNot422(t *testing.T) {
 		{"VLM cannot load", fmt.Errorf("%w: failed to lazy-load VLM: bad model", engine.ErrInternal), http.StatusInternalServerError},
 		{"service fault beside a document fault", fmt.Errorf("%w: %w", engine.ErrInternal, engine.ErrBackendUnavailable), http.StatusInternalServerError},
 		{"stage server failed", fmt.Errorf("%w: OCR failed on a.png", engine.ErrBackendUnavailable), http.StatusServiceUnavailable},
+		{"disk full while rendering", fmt.Errorf("%w: pdf rendering failed: Could not write image", engine.ErrInternal), http.StatusInternalServerError},
 	}
 	for _, c := range cases {
 		srv := New(&failEngine{err: c.err}, 8765)
@@ -43,6 +44,10 @@ func TestStandalonePictureStatusByStageAnswer(t *testing.T) {
 		{"input refused", http.StatusBadRequest, http.StatusUnprocessableEntity},
 		{"unprocessable", http.StatusUnprocessableEntity, http.StatusUnprocessableEntity},
 		{"model error", http.StatusInternalServerError, http.StatusServiceUnavailable},
+		{"request timeout", http.StatusRequestTimeout, http.StatusServiceUnavailable},
+		{"method not allowed", http.StatusMethodNotAllowed, http.StatusInternalServerError},
+		{"conflict", http.StatusConflict, http.StatusInternalServerError},
+		{"malformed answer", http.StatusOK, http.StatusServiceUnavailable},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -51,6 +56,10 @@ func TestStandalonePictureStatusByStageAnswer(t *testing.T) {
 				if r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/infer") {
 					w.Header().Set("Content-Type", "application/json")
 					w.WriteHeader(c.status)
+					if c.status == http.StatusOK {
+						_, _ = w.Write([]byte(`<html>a proxy error page</html>`))
+						return true
+					}
 					_, _ = w.Write([]byte(`{"error":"bad input"}`))
 					return true
 				}

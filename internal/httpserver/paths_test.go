@@ -57,19 +57,38 @@ func TestErrorBodiesCarryNoAbsolutePath(t *testing.T) {
 }
 
 func TestMaskPaths(t *testing.T) {
-	cases := map[string]string{
-		"stat /usr/lib/libonnxruntime.so: no such file":         "stat libonnxruntime.so: no such file",
-		"GLEANN_ORT_LIB=/opt/ort/lib.so: stat":                  "GLEANN_ORT_LIB=lib.so: stat",
-		"(missing: /home/a/.gleann/models/det.onnx; next)":      "(missing: det.onnx; next)",
-		`open "/srv/x/y.png": denied`:                           `open "y.png": denied`,
-		`C:\Users\a\m\det.onnx missing`:                         "det.onnx missing",
-		"dial tcp 127.0.0.1:9: refused, http://h:1/v2/models/x": "dial tcp 127.0.0.1:9: refused, http://h:1/v2/models/x",
-		"HTTP 4xx / 5xx and a/b and/or":                         "HTTP 4xx / 5xx and a/b and/or",
-		"page 3 of report.pdf could not be read":                "page 3 of report.pdf could not be read",
+	cases := [][2]string{
+		{"stat /usr/lib/libonnxruntime.so: no such file", "stat libonnxruntime.so: no such file"},
+		{"GLEANN_ORT_LIB=/opt/ort/lib.so: stat", "GLEANN_ORT_LIB=lib.so: stat"},
+		{"(missing: /home/a/.gleann/models/det.onnx; next)", "(missing: det.onnx; next)"},
+		{`open "/srv/x/y.png": denied`, `open "y.png": denied`},
+		{`C:\Users\a\m\det.onnx missing`, "det.onnx missing"},
+		// spaces in a path
+		{"read /home/alice/My Documents/secret plan.pdf: boom", "read secret plan.pdf: boom"},
+		{`load C:\Program Files\gleann\onnxruntime.dll failed`, "load onnxruntime.dll failed"},
+		{`open C:\Users\First Last\.gleann\models\det.onnx: denied`, "open det.onnx: denied"},
+		// after other punctuation, schemes, UNC, home
+		{"failed:/opt/x/model.onnx", "failed:model.onnx"},
+		{"missing `/opt/x/model.onnx`", "missing `model.onnx`"},
+		{"<file /var/lib/gleann/up.pdf>", "<file up.pdf>"},
+		{"see file:///opt/gleann/models/det.onnx now", "see det.onnx now"},
+		{`share \\fileserver\docs\plans\a.pdf gone`, "share a.pdf gone"},
+		{"under ~/.gleann/models", "under models"},
+		{"opened ~/docs/a.txt", "opened a.txt"},
+		{"/opt/ort", "ort"},
+		// not paths
+		{"POST /v2/models/layout/infer failed", "POST /v2/models/layout/infer failed"},
+		{"GET /v2/health/ready answered 503", "GET /v2/health/ready answered 503"},
+		{`pattern a:\d+ did not match`, `pattern a:\d+ did not match`},
+		{"rate 10 /s", "rate 10 /s"},
+		{"dial tcp 127.0.0.1:9: refused, http://h:1/v2/models/x", "dial tcp 127.0.0.1:9: refused, http://h:1/v2/models/x"},
+		{"model ibm-granite/granite-docling-258M and org/model, and/or 3/4", "model ibm-granite/granite-docling-258M and org/model, and/or 3/4"},
+		{"HTTP 4xx / 5xx and a/b", "HTTP 4xx / 5xx and a/b"},
+		{"page 3 of report.pdf could not be read", "page 3 of report.pdf could not be read"},
 	}
-	for in, want := range cases {
-		if got := maskPaths(in); got != want {
-			t.Errorf("maskPaths(%q) = %q, want %q", in, got, want)
+	for _, c := range cases {
+		if got := maskPaths(c[0]); got != c[1] {
+			t.Errorf("maskPaths(%q) = %q, want %q", c[0], got, c[1])
 		}
 	}
 }

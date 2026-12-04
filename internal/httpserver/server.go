@@ -12,7 +12,6 @@ import (
 	"net"
 	"net/http"
 	"os"
-	"path"
 	"path/filepath"
 	"regexp"
 	"runtime"
@@ -592,25 +591,64 @@ func writeError(w http.ResponseWriter, code int, msg string) {
 	_ = json.NewEncoder(w).Encode(map[string]any{"error": clean})
 }
 
+// Path patterns. A segment holds no separator, space or punctuation; a path
+// may hold single spaces inside a segment ("My Documents", "Program Files"),
+// and its last segment, when it has an extension, may too ("secret plan.pdf").
+const (
+	pathSeg   = `[^/\\\s:;,"'()<>|]+(?: [^/\\\s:;,"'()<>|]+)*`
+	pathWord  = `[^/\\\s:;,"'()<>|]+`
+	pathExt   = pathWord + `(?: ` + pathWord + `)*?\.[A-Za-z0-9]{1,6}\b`
+	pathStart = "(^|[\\s\"'(=\\[:<`])"
+)
+
 var (
-	unixPathRe = regexp.MustCompile(`(^|[\s"'(=\[])(/(?:[^\s"'():;,/\[\]]+/)*[^\s"'():;,/\[\]]+)`)
-	winPathRe  = regexp.MustCompile(`[A-Za-z]:\\(?:[^\s"'()<>|:;,\\]+\\)*[^\s"'()<>|:;,\\]*`)
+	unixPathRe = regexp.MustCompile(pathStart + `((?:file://)?(?:~/|/)(?:` + pathSeg + `/)*(?:` + pathExt + `|` + pathWord + `))`)
+	winPathRe  = regexp.MustCompile(pathStart + `([A-Za-z]:[\\/](?:(?:` + pathSeg + `[\\/])+(?:` + pathExt + `|` + pathWord + `)|` + pathExt + `))`)
+	uncPathRe  = regexp.MustCompile(pathStart + `(\\\\` + pathWord + `(?:\\` + pathSeg + `)+)`)
+	extRe      = regexp.MustCompile(`\.[A-Za-z0-9]{1,6}$`)
+	// Roots that no API path of the inference server lives under.
+	systemRoots = []string{"/home/", "/usr/", "/opt/", "/var/", "/tmp/", "/etc/", "/srv/", "/root/", "/Users/", "/mnt/",
+		"/Volumes/", "/private/", "/lib/", "/bin/", "/snap/", "/nix/", "/proc/", "/dev/", "/run/", "/data/", "/media/", "/Library/", "/Applications/"}
 )
 
 // maskPaths removes server file system paths from an error message: where the
 // upload, the models, the runtime library or a tool live is the server's
 // business and must not reach the client or the end user behind it. Temporary
-// directories are masked first, then every absolute path is cut to its file name.
+// directories are masked first, then every absolute path is cut to its file
+// name: Unix paths under a system root or with a file extension, "~/", "file://"
+// and Windows drive and UNC paths. URL paths of the inference server
+// ("POST /v2/models/x/infer") and text such as "a:\d+" stay as they are.
 func maskPaths(msg string) string {
 	msg = maskTempPaths(msg)
-	msg = unixPathRe.ReplaceAllStringFunc(msg, func(m string) string {
-		sub := unixPathRe.FindStringSubmatch(m)
-		return sub[1] + path.Base(sub[2])
+	base := func(p string) string {
+		if i := strings.LastIndexAny(p, `/\`); i >= 0 {
+			p = p[i+1:]
+		}
+		return p
+	}
+	repl := func(re *regexp.Regexp, keep func(string) bool) {
+		msg = re.ReplaceAllStringFunc(msg, func(m string) string {
+			sub := re.FindStringSubmatch(m)
+			if !keep(sub[2]) {
+				return m
+			}
+			return sub[1] + base(sub[2])
+		})
+	}
+	repl(unixPathRe, func(p string) bool {
+		if strings.HasPrefix(p, "file://") || strings.HasPrefix(p, "~/") || extRe.MatchString(p) {
+			return true
+		}
+		for _, r := range systemRoots {
+			if strings.HasPrefix(p, r) {
+				return true
+			}
+		}
+		return false
 	})
-	return winPathRe.ReplaceAllStringFunc(msg, func(m string) string {
-		m = strings.ReplaceAll(m, `\`, "/")
-		return path.Base(m)
-	})
+	repl(winPathRe, func(string) bool { return true })
+	repl(uncPathRe, func(string) bool { return true })
+	return msg
 }
 
 // maskTempPaths removes temporary-directory prefixes from an error message:
