@@ -75,22 +75,28 @@ func FallbackRunFailed(stage string, remoteErr, runErr error) error {
 	return fmt.Errorf("%s: the local fallback failed to run (%w); the remote stage failed: %w", stage, runErr, remoteErr)
 }
 
-type rearmKey struct{}
+type convKey struct{}
 
-// WithRearm marks a conversion. While the server is down, a call of that conversion probes it again at once (once),
-// without waiting for the 5 s since the last failure: a server that came back is used by the first conversion that
-// needs it, by every stage, and not by the later stages only.
-func WithRearm(ctx context.Context) context.Context {
-	if _, ok := ctx.Value(rearmKey{}).(*atomic.Bool); ok {
-		return ctx
-	}
-	return context.WithValue(ctx, rearmKey{}, new(atomic.Bool))
+// convState is what the calls of one conversation know about the server.
+type convState struct {
+	down atomic.Bool // a probe in this conversation found the server unusable: no more probing until the next one
 }
 
-// takeRearm reports whether ctx carries a rearm that has not been used yet, and uses it.
-func takeRearm(ctx context.Context) bool {
-	b, ok := ctx.Value(rearmKey{}).(*atomic.Bool)
-	return ok && b.CompareAndSwap(false, true)
+// WithConversation marks the calls of one conversation. While the server is down, the first call of the conversation
+// probes it again at once, without waiting for the 5 s since the last failure (a server that came back is used by the
+// first conversation that needs it, by every stage). When that probe fails, the rest of the conversation runs on the
+// fallback without probing again for each page: on a server that drops packets every probe costs its full timeout.
+// The next conversation probes once more. Calls without a conversation keep the 5 s rule.
+func WithConversation(ctx context.Context) context.Context {
+	if _, ok := ctx.Value(convKey{}).(*convState); ok {
+		return ctx
+	}
+	return context.WithValue(ctx, convKey{}, &convState{})
+}
+
+func convOf(ctx context.Context) *convState {
+	c, _ := ctx.Value(convKey{}).(*convState)
+	return c
 }
 
 // stagesBack logs, for each stage that ran locally because the server was unavailable, that it is back, and

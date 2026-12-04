@@ -269,8 +269,8 @@ func (e *EIFDoclingEngine) Convert(ctx context.Context, filePath string) (string
 	if err := preflight(filePath); err != nil {
 		return "", 0, err
 	}
-	ctx, _ = budgetFrom(ctx)       // one output budget for the whole conversion
-	ctx = docparser.WithRearm(ctx) // a server that came back is probed at once by the first call that needs it
+	ctx, _ = budgetFrom(ctx)              // one output budget for the whole conversion
+	ctx = docparser.WithConversation(ctx) // see WithConversation: one probe per conversation while the server is down
 	md, pages, err := e.convert(ctx, filePath)
 	if err != nil {
 		err = e.explainOutage(err)

@@ -23,6 +23,10 @@
   the remote stages in that mode; nothing is downloaded by itself.
 
 ### Fixed
+- A server that drops packets no longer costs a probe timeout (5 s) per page while a document runs on the fallback:
+  the first call of a conversation probes a down server, and when that fails the rest of the conversation runs on the
+  local models without probing again. The next conversation probes once more, so a server that is back is used by the
+  next document (the 30 s background probe closes the circuit too). `/health` keeps reporting the circuit.
 - A model that the inference server swaps for another while the plugin runs is now noticed. Before, every conversion
   got a 500 while `/health` stayed ready. A failed call (malformed answer, HTTP 4xx/500) now probes the server's model
   metadata again: on a mismatch the remote is `model_mismatch` (one log line per stage, `/health` degraded), pages
