@@ -185,6 +185,14 @@ func (r *Remote) NoteStage(stage string, err error) {
 		kind = KindName(oip.Kind(err))
 	}
 	r.nmu.Lock()
+	if kind == "" {
+		delete(r.stageHealth, stage)
+	} else {
+		if r.stageHealth == nil {
+			r.stageHealth = map[string]string{}
+		}
+		r.stageHealth[stage] = kind
+	}
 	prev, seen := r.stageKinds[stage]
 	if r.stageKinds == nil {
 		r.stageKinds = map[string]string{}
@@ -218,10 +226,8 @@ func (r *Remote) StageOutages() map[string]string {
 	}
 	r.nmu.Lock()
 	defer r.nmu.Unlock()
-	for stage, kind := range r.stageKinds {
-		if kind != "" {
-			out[stage] = kind
-		}
+	for stage, kind := range r.stageHealth {
+		out[stage] = kind
 	}
 	return out
 }
