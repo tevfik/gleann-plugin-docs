@@ -215,33 +215,44 @@ them: a scan is a raster image (or a few strips of one) that covers the page, an
 part of it. A PDF page goes to the page reader when
 
 - it has no text layer at all, or
-- raster images cover at least 50% of the page **and** the text blocks of its layer cover less than 35% of the page,
-  whatever the number of characters.
+- raster images cover at least 50% of the page **and** the text blocks of its layer cover less than 10% of the page
+  (`GLEANN_DOCS_SCAN_TEXT_COVERAGE`, config key `scan_text_coverage`, a number between 0 and 1; a bad value warns
+  once and the default stands), **or** that block coverage is unknown (see below): the page is read rather than
+  trusted.
 
-The 35% comes from what pages look like: a dense text page has blocks over 50-60% of it, a footer, stamp, signature
-or Bates block under 10%, a slide with a few bullets over a photo about 20%. A scan with a 300-character footer is
-read; a dense text page over a background picture is not; a cover page or short last page without a page-sized
-picture is never read, however short.
+A page with no page-sized picture is never read, however short its text: a cover page, a short last page, a page
+number page.
 
-The numbers come from three poppler-utils tools (next to `pdftotext`): `pdfimages -list` (images and 1-bit
-stencils, as CCITT and JBIG2 scanners write them, and inline images; pixels over the resolution they are drawn at),
-`pdfinfo` (page size) and `pdftotext -bbox-layout` (text blocks, only run when a page has a full-page picture and
-some text). They run with a 30 s deadline and an output cap (4 MB for the image list), because a small PDF can make
-`pdfimages` print hundreds of megabytes. When one fails or is cut, the figure is unknown and the document logs it
-once: with the picture figure unknown, fewer than 20 non-space characters mean a scan (the old rule); with only the
-text blocks unknown, a page under a full-page picture is a scan below 250 characters.
+Why 10%: measured on pages with a picture over half of them (the tools below), stamps, headers, footers, page numbers
+and filled forms over a scanned background cover at most 3.6% of the page; real text pages over a background and
+searchable scans start at 0.7% and run on continuously (a 500-page templated report measures 27% on every page, and
+reading it with local OCR at about 5 s a page would take 41 minutes). 10% is about three times the largest stamp-class
+value and reads none of the 500 templated pages. About 6% of real thin pages (a title, a divider, an index page) fall
+below it and are read too, which is safe: the page keeps every line of its text layer (see below).
 
-What happens to the text layer of a page that is read as a scan:
+Known limit: a page whose earlier OCR layer covers only part of it (a partial OCR pass) measures up to 40%, the same as
+real pages, so no cutoff separates the two; such a page keeps its layer, as before.
+Known limit: a scan that covers under half of its page (a receipt or an ID card placed on an A4 sheet) with a short
+typed caption is taken for a text page, as before.
 
-- OCR reads nothing, or less than the layer holds: the layer is kept (next to the reading when there is one), so a
-  slide with real text over a photo is never emptied and a footer is never lost beside a partial reading.
-- OCR fails and the layer is substantial (250 characters or more): the layer is kept and the failure logged, so the
-  page reads as it did before OCR was asked for. A thinner layer (a title, a header) ends the conversion with the
-  class of the failure. An outage always ends it, because it is retryable.
-- Nothing can read pages (no OCR, no VLM): the text layer is kept.
+The numbers come from three poppler-utils tools (next to `pdftotext`), run in the C locale with a 30 s deadline and an
+output cap each: `pdfimages -list` (images, 1-bit stencils as CCITT and JBIG2 scanners write them, and inline images;
+pixels over the resolution they are drawn at; 4 MB cap), `pdfinfo` (page size) and `pdftotext -bbox-layout` (text
+blocks; asked only for the pages that passed the picture test, in runs of at most 50 pages, 32 MB cap per run). When
+the picture figure is unknown (a tool failed, timed out or was cut) the document logs it once and the old rule applies:
+fewer than 20 non-space characters mean a scan. When only a run of block listings fails, its pages are read as scans.
 
-Not detected: a scan that covers under half of its page (a receipt or an ID card placed on an A4 sheet) with a short
-typed caption is taken for a text page, as it was before. The rule is in `internal/engine/pdfscan.go`.
+What a page read as a scan returns:
+
+- OCR text first, then the lines of the text layer that the OCR text does not already contain (compared with spaces
+  collapsed and case folded). A layer line is never replaced by OCR text and never dropped, only not duplicated.
+- OCR reads nothing: the text layer.
+- OCR fails: the conversion fails, whatever the length of the layer (422 for a document fault, 503 for a service or
+  server fault, 500 for an internal one). A layer is never returned in place of a page that could not be read; earlier
+  versions returned a thin layer (a slide with a short title over a photo) in that case.
+- Nothing can read pages (no OCR, no VLM): the text layer.
+
+The rule is in `internal/engine/pdfscan.go`.
 
 ## Models
 

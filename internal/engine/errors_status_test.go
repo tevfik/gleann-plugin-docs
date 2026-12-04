@@ -203,6 +203,8 @@ func TestRenderWriteFailureIsInternal(t *testing.T) {
 		want, not  error
 	}{
 		{"could not write, exit 1", `echo "I/O Error: Could not write image to /tmp/x/page-1.png; exiting" >&2; exit 1`, ErrInternal, ErrCorruptInput},
+		{"7 KB of warnings, then the write error", `i=0; while [ $i -lt 120 ]; do echo "Syntax Error (1234): Illegal character in content stream, skipping it" >&2; i=$((i+1)); done; echo "I/O Error: Could not write image to /tmp/x/page-1.png; exiting" >&2; exit 1`, ErrInternal, ErrCorruptInput},
+		{"the child runs in the C locale", `[ "$LC_ALL" = C ] && [ "$LANG" = C ] && echo "I/O Error: Could not write image" >&2; exit 1`, ErrInternal, ErrCorruptInput},
 		{"no space, exit 1", `echo "Error: No space left on device" >&2; exit 1`, ErrInternal, ErrCorruptInput},
 		{"exit 2: the output cannot be opened", `exit 2`, ErrInternal, ErrCorruptInput},
 		{"exit 99: other", `exit 99`, ErrInternal, ErrCorruptInput},

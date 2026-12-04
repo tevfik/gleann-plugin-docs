@@ -41,7 +41,9 @@ type bboxWord struct {
 // pdfPageBBox returns the text layer of one page with word positions.
 func pdfPageBBox(ctx context.Context, pdfPath string, page int) (bboxPage, error) {
 	p := strconv.Itoa(page)
-	out, err := exec.CommandContext(ctx, "pdftotext", "-bbox-layout", "-f", p, "-l", p, pdfPath, "-").Output()
+	cmd := exec.CommandContext(ctx, "pdftotext", "-bbox-layout", "-f", p, "-l", p, pdfPath, "-")
+	cmd.Env = popplerEnv()
+	out, err := cmd.Output()
 	if err != nil {
 		return bboxPage{}, err
 	}
