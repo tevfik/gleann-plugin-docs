@@ -238,6 +238,7 @@ type rigOpts struct {
 	orderLines int
 	stages     []string
 	models     map[string]*oiptest.Model
+	fallback   string // infer_fallback (empty = error, as before the setting existed)
 }
 
 func newRig(t *testing.T, o rigOpts) *rig {
@@ -255,7 +256,7 @@ func newRig(t *testing.T, o rigOpts) *rig {
 	}
 	srv := oiptest.New(t, models)
 	s := &docparser.InferSettings{URL: srv.URL, Stages: o.stages, Models: map[string]string{}, Timeout: 20 * time.Second, MaxInflight: 4,
-		MaxResponseMB: 64, IndraClasses: o.classes, IndraOrderLines: o.orderLines}
+		MaxResponseMB: 64, IndraClasses: o.classes, IndraOrderLines: o.orderLines, Fallback: o.fallback}
 	m := &Model{chars: chars, window: 3, longSide: 640}
 	var err error
 	if m.rem, err = newRemoteIndra(m, s, o.stages); err != nil {

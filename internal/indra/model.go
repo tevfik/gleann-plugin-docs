@@ -45,11 +45,13 @@ type Model struct {
 	threads int
 	rem     *remoteIndra // the stages that run on an inference server, nil when none does
 	ctx     context.Context
-	ordOnce sync.Once // opens the local order model for a page the server does not order
-	ordErr  error
+	localMu sync.Mutex // guards the lazy opening of the local sessions of a remote stage (see ensureLocal*)
 
-	// orderLocal replaces the ONNX order model as the page fallback (tests).
+	// Test hooks that replace the ONNX sessions of the local stages (a page the server does not take, and the
+	// fallback in an outage).
 	orderLocal func(g *Gray, lines []Line, feats []float32) (a, cls, same []float32, err error)
+	detLocal   func(ink []float32, h, w int) (out []float32, c, oh, ow int, err error)
+	recLocal   func(crop []float32, height, w int) (logits []float32, steps, nc int, keep []int, err error)
 }
 
 // Options of OpenWith.
@@ -97,28 +99,15 @@ func OpenWith(dir string, threads int, opt Options) (*Model, error) {
 		}
 	}
 	if !m.rem.has(docparser.StageIndraDet) {
-		if m.det, err = m.load("det.onnx", []string{"x"}, []string{"out"}); err != nil {
+		if err := m.openDet(); err != nil {
 			m.Close()
 			return nil, err
 		}
 	}
 	if !m.rem.has(docparser.StageIndraRec) {
-		// onnxruntime_go does not check output names when it makes a session: read them first, so a pre-1.2.0
-		// recogniser fails here and not on the first page.
-		if err := docparser.InitRuntime(); err != nil {
+		if err := m.openRec(); err != nil {
 			m.Close()
 			return nil, err
-		}
-		if _, outs, err := ort.GetInputOutputInfo(filepath.Join(dir, "rec.onnx")); err != nil {
-			m.Close()
-			return nil, fmt.Errorf("indra rec.onnx: %w", err)
-		} else if err := checkRecOutputs(outs); err != nil {
-			m.Close()
-			return nil, err
-		}
-		if m.rec, err = m.load("rec.onnx", []string{"x", "widths"}, []string{"lengths", "logits"}); err != nil {
-			m.Close()
-			return nil, fmt.Errorf("indra rec.onnx: %w", err)
 		}
 	}
 	// With a remote order stage the local model is opened when a page needs it (see orderLogits).
@@ -129,6 +118,30 @@ func OpenWith(dir string, threads int, opt Options) (*Model, error) {
 		}
 	}
 	return m, nil
+}
+
+// openDet loads the local detector. It never downloads.
+func (m *Model) openDet() (err error) {
+	m.det, err = m.load("det.onnx", []string{"x"}, []string{"out"})
+	return err
+}
+
+// openRec loads the local recogniser. onnxruntime_go does not check output names when it makes a session: they are
+// read first, so a pre-1.2.0 recogniser fails here and not on the first page.
+func (m *Model) openRec() error {
+	if err := docparser.InitRuntime(); err != nil {
+		return err
+	}
+	if _, outs, err := ort.GetInputOutputInfo(filepath.Join(m.dir, "rec.onnx")); err != nil {
+		return fmt.Errorf("indra rec.onnx: %w", err)
+	} else if err := checkRecOutputs(outs); err != nil {
+		return err
+	}
+	var err error
+	if m.rec, err = m.load("rec.onnx", []string{"x", "widths"}, []string{"lengths", "logits"}); err != nil {
+		return fmt.Errorf("indra rec.onnx: %w", err)
+	}
+	return nil
 }
 
 func (m *Model) load(name string, in, out []string) (*ort.DynamicAdvancedSession, error) {

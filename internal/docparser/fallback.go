@@ -41,10 +41,11 @@ func ParseFallback(s string) (string, error) {
 	return "", fmt.Errorf("want %s or %s", FallbackLocal, FallbackError)
 }
 
-// Fallback is the mode of the remote stage set ("local" or "error").
+// Fallback is the mode of the remote stage set ("local" or "error"). A Remote built without a mode (RemoteConfig
+// left empty) fails an outage as before; the settings default to local (see ParseFallback).
 func (r *Remote) Fallback() string {
 	if r == nil || r.fallback == "" {
-		return FallbackLocal
+		return FallbackError
 	}
 	return r.fallback
 }
@@ -254,6 +255,34 @@ func FallbackMissing(dir string, specs []ModelSpec, needORT bool) []string {
 		}
 	}
 	return missing
+}
+
+// FallbackMissingError is nil when FallbackMissing finds nothing missing, else an error that names each file with
+// its path and the ONNX Runtime problem, for the message of an outage that cannot fall back. It wraps
+// ErrModelMissing when a model file is absent.
+func FallbackMissingError(dir string, specs []ModelSpec, needORT bool) error {
+	if dir == "" {
+		dir = ModelDir()
+	}
+	var parts []string
+	var files bool
+	for _, name := range FallbackMissing(dir, specs, false) {
+		parts = append(parts, filepath.Join(dir, name))
+		files = true
+	}
+	if needORT {
+		if _, err := FindORTLibrary(); err != nil {
+			parts = append(parts, err.Error())
+		}
+	}
+	if len(parts) == 0 {
+		return nil
+	}
+	msg := "missing: " + strings.Join(parts, "; ") + " (nothing is downloaded at run time; `gleann-plugin-docs models download` installs the files)"
+	if files {
+		return fmt.Errorf("%w: %s", ErrModelMissing, msg)
+	}
+	return errors.New(msg)
 }
 
 // FallbackStatus is what /health and the setup screens report about the local

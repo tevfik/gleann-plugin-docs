@@ -46,6 +46,28 @@ func (p *Parser) Remote() *docparser.Remote {
 	return p.m.rem.r
 }
 
+// Fallback reports the infer_fallback mode and whether the local models for the stages that run on the server are
+// installed (the files and ONNX Runtime), without reading or downloading anything.
+func (p *Parser) Fallback() docparser.FallbackStatus {
+	r := p.Remote()
+	if r == nil {
+		return docparser.FallbackStatus{}
+	}
+	st := docparser.FallbackStatus{Mode: r.Fallback()}
+	if st.Mode != docparser.FallbackLocal {
+		return st
+	}
+	var remote []string
+	for _, s := range docparser.IndraStages {
+		if r.Has(s) {
+			remote = append(remote, s)
+		}
+	}
+	st.Missing = docparser.FallbackMissing(p.m.dir, FallbackSpecs(remote), true)
+	st.Ready = len(st.Missing) == 0
+	return st
+}
+
 // NewParserWith is NewParser with options (stages on an inference server).
 func NewParserWith(dir string, threads int, opt Options) (*Parser, error) {
 	m, err := OpenWith(dir, threads, opt)

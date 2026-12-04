@@ -54,7 +54,12 @@ func newLayoutDetector(dir string, intraThreads int, remote *Remote) (*LayoutDet
 		var run layoutRunner = &remoteLayout{r: remote}
 		if remote.Fallback() == FallbackLocal {
 			run = &fbLayout{remote: run, r: remote, local: lazyRunner[layoutRunner]{
-				open: func() (layoutRunner, error) { return openLocalLayout(dir, intraThreads) }}}
+				open: func() (layoutRunner, error) {
+					if err := FallbackMissingError(dir, []ModelSpec{LayoutModel}, true); err != nil {
+						return nil, err
+					}
+					return openLocalLayout(dir, intraThreads)
+				}}}
 		}
 		return &LayoutDetector{run: run}, nil
 	}

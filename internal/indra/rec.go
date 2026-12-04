@@ -1,6 +1,7 @@
 package indra
 
 import (
+	"context"
 	"fmt"
 	"math"
 
@@ -46,7 +47,28 @@ func (m *Model) Recognize(g *Gray, boxes []Box) ([]Line, error) {
 		_, _, _, _, single[i], _ = cropGeometry(b, 1)
 	}
 	if m.rem.has(docparser.StageIndraRec) {
-		if err := m.recognizeRemote(lines, crops, widths, single, height); err != nil {
+		err := m.recognizeRemote(lines, crops, widths, single, height)
+		if err == nil {
+			return lines, nil
+		}
+		if !m.rem.r.UsesLocalFallback(m.callCtx(), err) {
+			return nil, err
+		}
+		// The server is unavailable: the local recogniser reads the whole page, not only the lines the server did
+		// not answer, so that no page mixes two readings.
+		if lerr := m.ensureLocalRec(); lerr != nil {
+			return nil, docparser.FallbackFailed("indra rec", err, lerr)
+		}
+		docparser.NoteFallback(m.callCtx(), "indra rec", err)
+		for i, b := range boxes {
+			lines[i] = Line{Box: b}
+		}
+	}
+	if m.recLocal != nil {
+		local := func(_ context.Context, crop []float32, height, w int) ([]float32, int, int, []int, error) {
+			return m.recLocal(crop, height, w)
+		}
+		if err := m.recognizeLines(lines, crops, widths, single, height, local); err != nil {
 			return nil, err
 		}
 		return lines, nil

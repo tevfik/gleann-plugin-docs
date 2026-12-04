@@ -91,3 +91,17 @@ func NeedsONNXRuntimeFor(remote []string) bool {
 	}
 	return false
 }
+
+// FallbackSpecs lists the model files an outage of the given remote Indra stages would need on this machine: the
+// detector, recogniser and order model of every stage that runs on the server.
+func FallbackSpecs(remote []string) []docparser.ModelSpec {
+	var specs []docparser.ModelSpec
+	for _, m := range Models() {
+		if (m.Name == "det" && slices.Contains(remote, docparser.StageIndraDet)) ||
+			(m.Name == "rec" && slices.Contains(remote, docparser.StageIndraRec)) ||
+			(m.Name == "order" && slices.Contains(remote, docparser.StageIndraOrder)) {
+			specs = append(specs, m)
+		}
+	}
+	return specs
+}
