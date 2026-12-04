@@ -510,10 +510,6 @@ func (e *EIFDoclingEngine) runVision(imagePath, prompt string) (string, error) {
 	return rawDocTags, nil
 }
 
-// minPageTextChars is the number of non-space characters a page's text layer
-// needs before the page is considered "digital" and not in need of OCR/VLM.
-const minPageTextChars = 20
-
 // defaultVLMPageBudget is how many scanned pages of one document the VLM reads
 // before the faster ONNX parser (when installed) takes the rest. It is 0: on a
 // 4-page scanned English paper the ONNX parser recovered 99% of the words in
@@ -685,6 +681,13 @@ func (e *EIFDoclingEngine) convertPDF(ctx context.Context, pdfPath string) (stri
 		return e.convertPDFAllVLM(ctx, pdfPath)
 	}
 
+	// Which pages are scans: by what covers the page, not by a character count.
+	scanned := pdfPageScanned(pages, pdfImageCoverage(ctx, pdfPath, len(pages)))
+	// A page with thin text and a picture that nothing can read keeps its text.
+	readable := e.canReadScanned()
+	needsOCR := func(i int) bool {
+		return scanned[i] && (readable || nonSpaceChars(pages[i]) == 0)
+	}
 	result := make([]string, len(pages))
 	var skipped []int
 	vlmPages, budget := 0, vlmPageBudget()
@@ -693,8 +696,8 @@ func (e *EIFDoclingEngine) convertPDF(ctx context.Context, pdfPath string) (stri
 		// VLM only: render the scanned pages, then pipeline them through the model.
 		var imgs []string
 		var pageIdx []int
-		for i, t := range pages {
-			if nonSpaceChars(t) >= minPageTextChars {
+		for i := range pages {
+			if !needsOCR(i) {
 				continue
 			}
 			if ctx.Err() != nil {
@@ -734,7 +737,7 @@ func (e *EIFDoclingEngine) convertPDF(ctx context.Context, pdfPath string) (stri
 		if done[i] {
 			continue
 		}
-		if nonSpaceChars(t) >= minPageTextChars {
+		if !needsOCR(i) {
 			page := promoteNumberedHeadings(e.readDigitalPage(ctx, pdfPath, i+1, strings.TrimSpace(t)))
 			if err := chargeText(ob, page); err != nil {
 				return "", 0, err

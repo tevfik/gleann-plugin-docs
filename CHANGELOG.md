@@ -52,6 +52,11 @@
   each stage logs `is back` once. Before, the circuit stayed open for 5 s after the last failure, so the first stage
   calls of that conversion still ran on the local models while a later one closed the circuit and the status already
   read remote.
+- A scanned PDF page whose text layer is a few words (a stamped title, a header) was taken for a text page and never
+  read by OCR, so the upload succeeded with most of the page missing. A page now counts as a scan by what covers it:
+  raster images over at least half of the page with a thin text layer (under 250 characters), or no text at all.
+  A real cover page or short last page without a page-sized picture keeps its text and is not read. See
+  ONNX_BACKEND.md. Without `pdfimages`/`pdfinfo` the old 20-character rule applies.
 - A scanned page, or a picture in an Office file, that a stage failed to read no longer disappears from a successful
   conversion. A local fallback that opens and then fails to run is a 503; any other failure (a malformed answer, an
   Indra page over the order limit without a local order model, a failed render) is a 422 naming the page. The
