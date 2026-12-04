@@ -278,6 +278,24 @@ func fatalOCR(err error) bool {
 	return errors.Is(err, tesseract.ErrUnusable) || errors.Is(err, oip.ErrInferUnavailable)
 }
 
+// pageFailure turns an error from reading a scanned page or picture into the
+// error that ends the conversion: an unavailable server or tesseract stays as
+// it is (503), a typed error or a cancelled context too, anything else (a
+// malformed answer, a page over what a stage takes, a failed render) becomes
+// ErrPageUnreadable (422) naming the page. A page with a usable text layer
+// does not come here: it keeps its text when a stage fails.
+func pageFailure(err error, what string) error {
+	switch {
+	case err == nil:
+		return nil
+	case fatalOCR(err), errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded),
+		errors.Is(err, ErrCorruptInput), errors.Is(err, ErrBackendUnavailable), errors.Is(err, ErrTooLarge),
+		errors.Is(err, ErrPageUnreadable):
+		return err
+	}
+	return fmt.Errorf("%w: %s: %w", ErrPageUnreadable, what, err)
+}
+
 // canReadScanned reports whether pages without a text layer can be read at all.
 func (e *EIFDoclingEngine) canReadScanned() bool {
 	return e.hybrid != nil || e.vlmUsable()

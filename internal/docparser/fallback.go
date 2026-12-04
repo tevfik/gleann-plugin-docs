@@ -65,6 +65,14 @@ func FallbackFailed(stage string, remoteErr, localErr error) error {
 	return fmt.Errorf("%s: the local fallback is not available (%w); the remote stage failed: %w", stage, localErr, remoteErr)
 }
 
+// FallbackRunFailed is the error of a local fallback that opened but failed to
+// run (a runtime error, out of memory, a model of another version). The local
+// model replaces an unavailable server, so this is that stage failing: it stays
+// an oip.ErrInferUnavailable (503), never a page to skip.
+func FallbackRunFailed(stage string, remoteErr, runErr error) error {
+	return fmt.Errorf("%s: the local fallback failed to run (%w); the remote stage failed: %w", stage, runErr, remoteErr)
+}
+
 // FallbackNotes holds what one conversion has already said, so that an outage
 // is logged once per conversion and not once per page.
 type FallbackNotes struct {
@@ -163,11 +171,16 @@ func (f *fbLayout) Run(ctx context.Context, chw []float32) (scores, regs [4][]fl
 	if err == nil {
 		return scores, regs, nil
 	}
-	loc, err := onOutage(ctx, f.r, &f.local, "layout", err)
+	remoteErr := err
+	loc, err := onOutage(ctx, f.r, &f.local, "layout", remoteErr)
 	if err != nil {
 		return scores, regs, err
 	}
-	return loc.Run(ctx, chw)
+	scores, regs, err = loc.Run(ctx, chw)
+	if err != nil {
+		return scores, regs, FallbackRunFailed("layout", remoteErr, err)
+	}
+	return scores, regs, nil
 }
 
 func (f *fbLayout) Close() error { return f.local.close() }
@@ -183,11 +196,16 @@ func (f *fbDet) Run(ctx context.Context, data []float32, h, w int) ([]float32, i
 	if err == nil {
 		return p, oh, ow, nil
 	}
-	loc, err := onOutage(ctx, f.r, &f.local, "text detection", err)
+	remoteErr := err
+	loc, err := onOutage(ctx, f.r, &f.local, "text detection", remoteErr)
 	if err != nil {
 		return nil, 0, 0, err
 	}
-	return loc.Run(ctx, data, h, w)
+	p, oh, ow, err = loc.Run(ctx, data, h, w)
+	if err != nil {
+		return nil, 0, 0, FallbackRunFailed("text detection", remoteErr, err)
+	}
+	return p, oh, ow, nil
 }
 
 func (f *fbDet) Close() error { return f.local.close() }
@@ -203,11 +221,16 @@ func (f *fbRec) Run(ctx context.Context, data []float32, n, w int) ([]float32, i
 	if err == nil {
 		return p, steps, classes, nil
 	}
-	loc, err := onOutage(ctx, f.r, &f.local, "text recognition", err)
+	remoteErr := err
+	loc, err := onOutage(ctx, f.r, &f.local, "text recognition", remoteErr)
 	if err != nil {
 		return nil, 0, 0, err
 	}
-	return loc.Run(ctx, data, n, w)
+	p, steps, classes, err = loc.Run(ctx, data, n, w)
+	if err != nil {
+		return nil, 0, 0, FallbackRunFailed("text recognition", remoteErr, err)
+	}
+	return p, steps, classes, nil
 }
 
 func (f *fbRec) Close() error { return f.local.close() }
