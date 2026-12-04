@@ -161,6 +161,24 @@ func Settings() *settings.Registry[Config] {
 			{Key: "infer_indra_order_lines", Label: "Indra order lines per request", Type: settings.Number, Group: "Remote inference", Default: docparser.DefaultIndraOrderLines,
 				Help: "Most lines one remote reading-order request carries; a page with more lines, or one the server refuses, is ordered whole by the local order model.",
 				Min:  settings.F(2), Max: settings.F(100000), Step: settings.F(16), Bind: func(c *Config) any { return &c.InferIndraOrderLines }},
+			{Key: "infer_fallback", Label: "When the server is unavailable", Type: settings.Select, Group: "Remote inference", Default: docparser.FallbackLocal,
+				Help: "What a remote stage does when the server is down, unreachable, not ready or no longer serves the model, after its retries. " +
+					"local: run that stage on the local model for the page, if the model files and ONNX Runtime are already installed " +
+					"(nothing is ever downloaded; `models list` shows whether they are); otherwise the conversion fails with a 503 that names the missing file. " +
+					"error: fail the conversion with a 503. Neither sends a page anywhere else, so this can be changed over HTTP without the access token.",
+				Options: settings.Opts(docparser.FallbackLocal, "local: read the page on this machine when its models are installed",
+					docparser.FallbackError, "error: fail the conversion (503) and let the caller retry"),
+				Bind: func(c *Config) any { return &c.InferFallback },
+				Check: func(_ *Config, v any) (any, error) {
+					m, err := docparser.ParseFallback(v.(string))
+					if err != nil {
+						return nil, err
+					}
+					if m == docparser.FallbackLocal {
+						return "", nil // the default is stored as empty
+					}
+					return m, nil
+				}},
 			{Key: "infer_timeout", Label: "Inference timeout (s)", Type: settings.Number, Group: "Remote inference", Default: docparser.DefaultInferTimeout,
 				Help: "Seconds one model call may take, retries included.",
 				Min:  settings.F(1), Max: settings.F(900), Step: settings.F(5), Bind: func(c *Config) any { return &c.InferTimeout }},
