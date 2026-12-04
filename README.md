@@ -58,7 +58,7 @@ ONNX parser as the only reader. For scanned documents in Turkish and other langu
 
 ## Installation & Build
 
-**Prerequisites:** Go 1.22+ and a standard C compiler (for `bitllm.c`). Optional: `pdftotext` and `pdftoppm` (poppler-utils) for PDFs, LibreOffice for `.doc/.xls/.ppt`, `libonnxruntime` for OCR.
+**Prerequisites:** Go 1.27+ and a standard C compiler (for `bitllm.c`). Optional: `pdftotext` and `pdftoppm` (poppler-utils) for PDFs, LibreOffice for `.doc/.xls/.ppt`, `libonnxruntime` for OCR.
 
 ```bash
 # 1. Build the standalone binary
