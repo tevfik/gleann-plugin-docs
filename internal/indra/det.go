@@ -50,30 +50,49 @@ func (m *Model) detectAt(g *Gray, longSide int) ([]Box, float64, error) {
 	x, h, w, s := pageToInput(g, longSide)
 	if m.rem.has(docparser.StageIndraDet) {
 		out, c, oh, ow, err := m.rem.detect(m.callCtx(), x, h, w)
-		if err != nil {
+		if err == nil {
+			return decodeDet(out, c, oh, ow), s, nil
+		}
+		if !m.rem.r.UsesLocalFallback(m.callCtx(), err) {
 			return nil, 0, err
 		}
-		return decodeDet(out, c, oh, ow), s, nil
+		// The server is unavailable: the local detector reads the page (infer_fallback=local).
+		if lerr := m.ensureLocalDet(); lerr != nil {
+			return nil, 0, docparser.FallbackFailed("indra det", err, lerr)
+		}
+		docparser.NoteFallback(m.callCtx(), "indra det", err)
+	}
+	out, c, oh, ow, err := m.detectLocal(x, h, w)
+	if err != nil {
+		return nil, 0, err
+	}
+	return decodeDet(out, c, oh, ow), s, nil
+}
+
+// detectLocal runs the local detector on the h x w ink map and returns its [c][h/2][w/2] output.
+func (m *Model) detectLocal(x []float32, h, w int) (out []float32, c, oh, ow int, err error) {
+	if m.detLocal != nil {
+		return m.detLocal(x, h, w)
 	}
 	in, err := ort.NewTensor(ort.NewShape(1, 1, int64(h), int64(w)), x)
 	if err != nil {
-		return nil, 0, err
+		return nil, 0, 0, 0, err
 	}
 	defer in.Destroy()
 	outs := []ort.Value{nil}
 	if err := m.det.Run([]ort.Value{in}, outs); err != nil {
-		return nil, 0, fmt.Errorf("indra det: %w", err)
+		return nil, 0, 0, 0, fmt.Errorf("indra det: %w", err)
 	}
 	defer outs[0].Destroy()
 	t, ok := outs[0].(*ort.Tensor[float32])
 	if !ok {
-		return nil, 0, fmt.Errorf("indra det: unexpected output type")
+		return nil, 0, 0, 0, fmt.Errorf("indra det: unexpected output type")
 	}
 	sh := t.GetShape()
 	if len(sh) != 4 || sh[1] < 3 {
-		return nil, 0, fmt.Errorf("indra det: output shape %v", sh)
+		return nil, 0, 0, 0, fmt.Errorf("indra det: output shape %v", sh)
 	}
-	return decodeDet(t.GetData(), int(sh[1]), int(sh[2]), int(sh[3])), s, nil
+	return append([]float32(nil), t.GetData()...), int(sh[1]), int(sh[2]), int(sh[3]), nil
 }
 
 // Detect returns the text-line boxes of a page in page pixels.

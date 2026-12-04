@@ -93,7 +93,7 @@ func newRemoteIndra(m *Model, s *docparser.InferSettings, stages []string) (*rem
 		x.orderLines = docparser.DefaultIndraOrderLines
 	}
 	x.trKeep, x.trErr = subsetKeep(m.chars, trEnTokens)
-	cfg := docparser.RemoteConfig{Validators: map[string]docparser.StageValidator{
+	cfg := docparser.RemoteConfig{Fallback: s.Fallback, Validators: map[string]docparser.StageValidator{
 		docparser.StageIndraDet: x.validateDet, docparser.StageIndraRec: x.validateRec, docparser.StageIndraOrder: x.validateOrder,
 	}}
 	for _, st := range stages {
@@ -435,9 +435,17 @@ func recResponseAxes(s []int) (steps, nc int, classMajor, ok bool) {
 	return 0, 0, false, false
 }
 
-// recognizeRemote reads every line crop on the server, one request per line, at most the client's in-flight limit at
-// once. A failure that every line would hit (server down, model gone) wins over a failure of one line.
+// recLineFn reads one line crop and returns its logits (see remoteIndra.recLine).
+type recLineFn func(ctx context.Context, crop []float32, height, w int) (logits []float32, steps, nc int, keep []int, err error)
+
+// recognizeRemote reads every line crop on the server.
 func (m *Model) recognizeRemote(lines []Line, crops [][]float32, widths, single []int, height int) error {
+	return m.recognizeLines(lines, crops, widths, single, height, m.rem.recLine)
+}
+
+// recognizeLines reads every line crop with read, one call per line, at most the client's in-flight limit at once.
+// A failure that every line would hit (server down, model gone) wins over a failure of one line.
+func (m *Model) recognizeLines(lines []Line, crops [][]float32, widths, single []int, height int, read recLineFn) error {
 	ctx, cancel := context.WithCancel(m.callCtx())
 	defer cancel()
 	var (
@@ -462,7 +470,7 @@ func (m *Model) recognizeRemote(lines []Line, crops [][]float32, widths, single 
 				if ctx.Err() != nil {
 					continue
 				}
-				lg, steps, nc, keep, err := m.rem.recLine(ctx, crops[j], height, widths[j])
+				lg, steps, nc, keep, err := read(ctx, crops[j], height, widths[j])
 				if err != nil {
 					fail(err)
 					continue
@@ -598,13 +606,24 @@ func (m *Model) orderLogits(g *Gray, lines []Line, feats []float32) (a, cls, sam
 	if m.rem.has(docparser.StageIndraOrder) {
 		if n <= m.rem.orderLines {
 			thumbs := lineThumbs(g, lines, ordTH, ordTW)
-			a, cls, same, err = m.rem.order(m.callCtx(), feats, thumbs, n)
-			if err == nil || !refused(err) {
-				return a, cls, same, err
+			var rerr error
+			a, cls, same, rerr = m.rem.order(m.callCtx(), feats, thumbs, n)
+			switch {
+			case rerr == nil:
+				return a, cls, same, nil
+			case m.rem.r.UsesLocalFallback(m.callCtx(), rerr):
+				// The server is unavailable: the local model orders the page (infer_fallback=local).
+				if lerr := m.ensureLocalOrder(); lerr != nil {
+					return nil, nil, nil, docparser.FallbackFailed("indra order", rerr, lerr)
+				}
+				docparser.NoteFallback(m.callCtx(), "indra order", rerr)
+			case !refused(rerr):
+				return nil, nil, nil, rerr
+			default:
+				m.rem.warnOnce.Do(func() {
+					log.Printf("[indra] the server refused a reading-order request of %d lines (%v); such pages are ordered by the local model", n, rerr)
+				})
 			}
-			m.rem.warnOnce.Do(func() {
-				log.Printf("[indra] the server refused a reading-order request of %d lines (%v); such pages are ordered by the local model", n, err)
-			})
 		}
 		if lerr := m.ensureLocalOrder(); lerr != nil {
 			return nil, nil, nil, fmt.Errorf("indra order: %d lines are over what the server orders (limit %d or refused) and the local order model is not available: %w", n, m.rem.orderLines, lerr)
@@ -616,15 +635,54 @@ func (m *Model) orderLogits(g *Gray, lines []Line, feats []float32) (a, cls, sam
 	return m.orderORT(g, lines, feats)
 }
 
-// ensureLocalOrder opens the local order model once.
+// ensureLocalOrder opens the local order model when a page needs it. A failed open is not remembered, so a model
+// installed afterwards is found by the next page.
 func (m *Model) ensureLocalOrder() error {
-	if m.orderLocal != nil {
+	m.localMu.Lock()
+	defer m.localMu.Unlock()
+	if m.orderLocal != nil || m.order != nil {
 		return nil
 	}
-	m.ordOnce.Do(func() {
-		if m.order == nil {
-			m.ordErr = m.openOrder()
+	if err := m.localPreflight("order"); err != nil {
+		return err
+	}
+	return m.openOrder()
+}
+
+// ensureLocalDet opens the local detector for an outage of the remote one.
+func (m *Model) ensureLocalDet() error {
+	m.localMu.Lock()
+	defer m.localMu.Unlock()
+	if m.detLocal != nil || m.det != nil {
+		return nil
+	}
+	if err := m.localPreflight("det"); err != nil {
+		return err
+	}
+	return m.openDet()
+}
+
+// ensureLocalRec opens the local recogniser for an outage of the remote one.
+func (m *Model) ensureLocalRec() error {
+	m.localMu.Lock()
+	defer m.localMu.Unlock()
+	if m.recLocal != nil || m.rec != nil {
+		return nil
+	}
+	if err := m.localPreflight("rec"); err != nil {
+		return err
+	}
+	return m.openRec()
+}
+
+// localPreflight checks that the local model file of a stage and ONNX Runtime are installed, so that the error of
+// a fallback that cannot run names the missing file (and never reaches a download).
+func (m *Model) localPreflight(name string) error {
+	var specs []docparser.ModelSpec
+	for _, sp := range Models() {
+		if sp.Name == name {
+			specs = append(specs, sp)
 		}
-	})
-	return m.ordErr
+	}
+	return docparser.FallbackMissingError(m.dir, specs, true)
 }

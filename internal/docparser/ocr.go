@@ -114,7 +114,12 @@ func newOCR(dir string, profile OCRProfile, intraThreads int, o OCROptions, remo
 		det = &remoteDet{r: remote}
 		if remote.Fallback() == FallbackLocal {
 			det = &fbDet{remote: det, r: remote, local: lazyRunner[detRunner]{
-				open: func() (detRunner, error) { return openLocalDet(dir, profile, intraThreads) }}}
+				open: func() (detRunner, error) {
+					if err := FallbackMissingError(dir, []ModelSpec{profile.Det}, true); err != nil {
+						return nil, err
+					}
+					return openLocalDet(dir, profile, intraThreads)
+				}}}
 		}
 	} else {
 		var err error
@@ -134,7 +139,12 @@ func newOCR(dir string, profile OCRProfile, intraThreads int, o OCROptions, remo
 		rec = &remoteRec{r: remote}
 		if remote.Fallback() == FallbackLocal {
 			rec = &fbRec{remote: rec, r: remote, local: lazyRunner[recRunner]{
-				open: func() (recRunner, error) { return openLocalRec(dir, profile, intraThreads) }}}
+				open: func() (recRunner, error) {
+					if err := FallbackMissingError(dir, []ModelSpec{profile.Rec}, true); err != nil {
+						return nil, err
+					}
+					return openLocalRec(dir, profile, intraThreads)
+				}}}
 		}
 	} else {
 		recData, err := loadModel(dir, profile.Rec)

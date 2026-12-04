@@ -61,7 +61,8 @@ const (
 type RemoteConfig struct {
 	Client           *oip.Client
 	Layout, Det, Rec string // "name" or "name@version"
-	// Fallback is what a stage does in an outage: FallbackLocal (default) or FallbackError.
+	// Fallback is what a stage does in an outage: FallbackLocal or FallbackError (empty = FallbackError; the
+	// settings pass FallbackLocal by default, see ParseFallback).
 	Fallback string
 
 	// The Indra stages, with the validators that check them (one per named stage).
