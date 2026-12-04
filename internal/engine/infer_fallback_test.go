@@ -204,13 +204,17 @@ func TestPPOCRServerGoingDownMidDocument(t *testing.T) {
 	if err != nil || pages != 3 {
 		t.Fatalf("md = %q, pages = %d, err = %v", md, pages, err)
 	}
-	// The fixture reads the same on the server and locally: all three pages have its text, and the page that was
-	// read on the server is the same text as the all-local run.
-	if n := strings.Count(md, "Quarterly Inventory Report"); n != 3 {
-		t.Errorf("%d pages with the text, want 3:\n%s", n, md)
+	// Page 1 was read by the fake server, whose canned boxes and text are not the fixture's (so it is some text of
+	// its own, before the first local page); pages 2 and 3 were read by the local models and have the fixture's text.
+	if first := strings.Index(md, "Quarterly Inventory Report"); first <= 0 || strings.TrimSpace(md[:first]) == "" {
+		t.Errorf("page 1 (read by the server) is missing:\n%s", md)
+	}
+	if n := strings.Count(md, "Quarterly Inventory Report"); n != 2 {
+		t.Errorf("%d pages read locally, want 2:\n%s", n, md)
 	}
 	onePerStage(t, logs.String())
-	if st := eng.InferenceStatus(); st["remote"] != "unreachable" {
+	// The models were unloaded (the server stays up): the kind is model_missing, not unreachable.
+	if st := eng.InferenceStatus(); st["remote"] != "model_missing" || st["status"] != "degraded" {
 		t.Errorf("health = %v", st)
 	}
 }
