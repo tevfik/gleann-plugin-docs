@@ -207,6 +207,22 @@ Three behaviours exist because measurements showed the layout model alone loses 
 - **Column-aware reading order.** A recursive XY-cut reads a two-column page column by column, with
   full-width titles and tables separating bands. Sorting by Y alone interleaved the columns.
 
+## Which PDF pages are read as scans
+
+A character count cannot tell a scan from a text page: a scanned page with a stamped title or a header has a short
+text layer, and so does a real cover page or a short last page. What separates them is the picture. A scan is a
+raster image (or a few strips of one) that covers the page; a text page carries no such image. A PDF page goes to
+the page reader when
+
+- it has no text layer at all, or
+- raster images cover at least half of the page and the text layer holds fewer than 250 non-space characters
+  (a scan with a dense OCR layer, or a page with a background picture and real body text, keeps its layer).
+
+The image area comes from `pdfimages -list` (pixels over the resolution they are drawn at) and the page size from
+`pdfinfo`; both are in poppler-utils next to `pdftotext`. If either fails, the old rule applies: fewer than 20
+non-space characters means a scan. A page with a text layer and a picture that nothing can read (no OCR, no VLM)
+keeps its text layer. The rule is in `internal/engine/pdfscan.go`.
+
 ## Models
 
 All files are downloaded with `gleann-plugin-docs models download` (pinned revision, SHA-256 checked,
