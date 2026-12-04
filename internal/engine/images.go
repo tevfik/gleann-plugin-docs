@@ -158,7 +158,10 @@ func (e *EIFDoclingEngine) appendEmbeddedImageText(ctx context.Context, md, zipP
 		}
 		tmp, cleanup, err := writeTempPNG(im.Img)
 		if err != nil {
-			return true
+			// The picture cannot be written for the reader (a full disk): the
+			// service failed, and the file must not succeed without its text.
+			stageErr = fmt.Errorf("%w: writing the embedded image %s of %s for OCR: %v", ErrInternal, im.Name, filepath.Base(zipPath), err)
+			return false
 		}
 		text, err := e.convertPage(ctx, tmp)
 		cleanup()

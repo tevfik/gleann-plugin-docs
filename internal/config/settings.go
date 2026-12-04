@@ -102,9 +102,9 @@ func Settings() *settings.Registry[Config] {
 				Help:    "Threads the VLM uses (at least 4). 0 = half the cores; using all cores is slower on a busy machine.",
 				Default: 0, Min: settings.F(4), Max: settings.F(256), Step: settings.F(1), Apply: settings.Restart,
 				Bind: func(c *Config) any { return &c.Threads }},
-			{Key: "scan_text_coverage", Label: "Scan text coverage", Type: settings.Number, Group: "Scanned pages", Default: 0.10,
+			{Key: "scan_text_coverage", Label: "Scan text coverage (0 = default, 0.10)", Type: settings.Number, Group: "Scanned pages", Default: 0,
 				Help: "A PDF page under a page-sized picture is read as a scan when its text blocks cover less than this share " +
-					"of it (a number between 0 and 1; 0 = 0.10). Raise it to read more pages, lower it to read fewer.",
+					"of it (a number between 0 and 1; 0 = the default, 0.10). Raise it to read more pages, lower it to read fewer.",
 				Min: settings.F(0), Max: settings.F(0.99), Step: settings.F(0.01), Apply: settings.Restart,
 				Bind: func(c *Config) any { return &c.ScanTextCoverage }},
 			{Key: "offline", Label: "Offline", Type: settings.Bool, Group: "Performance",

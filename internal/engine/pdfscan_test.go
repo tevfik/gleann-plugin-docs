@@ -226,6 +226,12 @@ func TestMergeLayer(t *testing.T) {
 		{"", "ocr", "ocr"},
 		{"  \n ", "ocr", "ocr"},
 		{"just the layer", "  ", "just the layer"},
+		// matched on words, never inside a word: every layer line survives
+		{"PAID", "unpaid invoices", "unpaid invoices\n\nPAID"},
+		{"Ref 9981", "Ref 99812 total", "Ref 99812 total\n\nRef 9981"},
+		{"5", "page 15 of 2025", "page 15 of 2025\n\n5"},
+		{"cat", "concatenate strings", "concatenate strings\n\ncat"},
+		{"Total due", "the total due is 5", "the total due is 5"},
 	}
 	for _, c := range cases {
 		if got := mergeLayer(c[0], c[1]); got != c[2] {

@@ -366,10 +366,11 @@ func mergeLayer(layer, md string) string {
 	if nonSpaceChars(md) == 0 {
 		return promoteNumberedHeadings(layer)
 	}
-	have := normalizeLine(md)
+	// Compared on word boundaries: "PAID" is not in "unpaid", "Ref 9981" not in "Ref 99812".
+	have := " " + normalizeLine(md) + " "
 	var extra []string
 	for _, line := range strings.Split(layer, "\n") {
-		if n := normalizeLine(line); n != "" && !strings.Contains(have, n) {
+		if n := normalizeLine(line); n != "" && !strings.Contains(have, " "+n+" ") {
 			extra = append(extra, strings.TrimSpace(line))
 		}
 	}
