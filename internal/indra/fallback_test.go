@@ -96,7 +96,9 @@ func TestOutageReadsPagesOnTheLocalStages(t *testing.T) {
 
 // A page the server read in part before it went away is read whole by the local recogniser: no line twice, no mix.
 func TestOutageMidPageRereadsEveryLineLocally(t *testing.T) {
-	g := newRig(t, rigOpts{fallback: docparser.FallbackLocal})
+	// One call in flight: the lines go one after the other, so the first is answered before the second finds the
+	// model gone (with several in flight the failure could cancel the first before its answer arrives).
+	g := newRig(t, rigOpts{fallback: docparser.FallbackLocal, inflight: 1})
 	localStages(t, g)
 	g.probe(t)
 	onServer, err := (&Parser{m: g.m, NoDeskew: true}).ParsePage(context.Background(), levelPage())

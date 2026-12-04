@@ -239,6 +239,7 @@ type rigOpts struct {
 	stages     []string
 	models     map[string]*oiptest.Model
 	fallback   string // infer_fallback (empty = error, as before the setting existed)
+	inflight   int    // calls in flight (0 = 4)
 }
 
 func newRig(t *testing.T, o rigOpts) *rig {
@@ -250,12 +251,15 @@ func newRig(t *testing.T, o rigOpts) *rig {
 	if o.stages == nil {
 		o.stages = docparser.IndraStages
 	}
+	if o.inflight == 0 {
+		o.inflight = 4
+	}
 	models := map[string]*oiptest.Model{"indra_det": detModel(), "indra_rec": recModel(chars, o.nc, nil), "indra_order": orderModel(0, false)}
 	for k, v := range o.models {
 		models[k] = v
 	}
 	srv := oiptest.New(t, models)
-	s := &docparser.InferSettings{URL: srv.URL, Stages: o.stages, Models: map[string]string{}, Timeout: 20 * time.Second, MaxInflight: 4,
+	s := &docparser.InferSettings{URL: srv.URL, Stages: o.stages, Models: map[string]string{}, Timeout: 20 * time.Second, MaxInflight: o.inflight,
 		MaxResponseMB: 64, IndraClasses: o.classes, IndraOrderLines: o.orderLines, Fallback: o.fallback}
 	m := &Model{chars: chars, window: 3, longSide: 640}
 	var err error
