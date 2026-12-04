@@ -260,3 +260,28 @@ func onePerStage(t *testing.T, logs string) {
 		}
 	}
 }
+
+func TestFallbackIdleSetting(t *testing.T) {
+	for in, want := range map[string]time.Duration{"": DefaultFallbackIdle, "30s": 30 * time.Second, "2h": 2 * time.Hour, "0": -1} {
+		if d, err := ParseFallbackIdle(in); err != nil || d != want {
+			t.Errorf("%q: %v, %v; want %v", in, d, err, want)
+		}
+	}
+	for _, bad := range []string{"soon", "-1m", "0s", "8760h", "10"} {
+		if _, err := ParseFallbackIdle(bad); err == nil {
+			t.Errorf("%q was accepted", bad)
+		}
+	}
+	for cfg, want := range map[time.Duration]time.Duration{0: DefaultFallbackIdle, -1: 0, time.Minute: time.Minute} {
+		if got := (&Remote{fallbackIdle: cfg}).FallbackIdle(); got != want {
+			t.Errorf("Remote idle %v: %v, want %v", cfg, got, want)
+		}
+	}
+	logs := captureLog(t)
+	s, err := InferSettingsFromEnv(func(k string) string {
+		return map[string]string{InferURLEnv: "http://127.0.0.1:1", InferFallbackIdleEnv: "whenever"}[k]
+	})
+	if err != nil || s.FallbackIdle != DefaultFallbackIdle || !strings.Contains(logs.String(), `"whenever" is not valid`) {
+		t.Errorf("a bad idle value: %+v, %v, %s", s, err, logs)
+	}
+}

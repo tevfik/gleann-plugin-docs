@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/tevfik/gleann-plugin-docs/internal/oip"
 )
@@ -41,6 +42,41 @@ func ParseFallback(s string) (string, error) {
 		return FallbackError, nil
 	}
 	return "", fmt.Errorf("want %s or %s", FallbackLocal, FallbackError)
+}
+
+// InferFallbackIdleEnv is how long an idle local fallback model stays loaded: a Go duration such as 30s or 10m, or 0
+// to keep it until the plugin stops. The default is DefaultFallbackIdle.
+const InferFallbackIdleEnv = "GLEANN_DOCS_INFER_FALLBACK_IDLE"
+
+// DefaultFallbackIdle is the idle time after which a local fallback model is unloaded.
+const DefaultFallbackIdle = 10 * time.Minute
+
+// ParseFallbackIdle parses the idle setting: "" is the default, "0" means never unload (returned as a negative
+// duration, as RemoteConfig.FallbackIdle takes it).
+func ParseFallbackIdle(s string) (time.Duration, error) {
+	s = strings.TrimSpace(s)
+	switch s {
+	case "":
+		return DefaultFallbackIdle, nil
+	case "0":
+		return -1, nil
+	}
+	d, err := time.ParseDuration(s)
+	if err != nil || d <= 0 || d > 7*24*time.Hour {
+		return 0, fmt.Errorf("want a duration such as 30s or 10m (at most 168h), or 0 to keep the model loaded")
+	}
+	return d, nil
+}
+
+// FallbackIdle is the idle time after which a local fallback model is unloaded; 0 = never.
+func (r *Remote) FallbackIdle() time.Duration {
+	switch {
+	case r == nil || r.fallbackIdle < 0:
+		return 0
+	case r.fallbackIdle == 0:
+		return DefaultFallbackIdle
+	}
+	return r.fallbackIdle
 }
 
 // Fallback is the mode of the remote stage set ("local" or "error"). A Remote built without a mode (RemoteConfig
@@ -188,56 +224,122 @@ func (r *Remote) NoteStage(stage string, err error) {
 	}
 }
 
-// lazyRunner opens a local runner the first time an outage needs it. A failed
-// open is not remembered: weights installed afterwards (models download) are
-// picked up by the next page without a restart.
+// lazyRunner opens a local runner the first time an outage needs it and closes it after an idle period. A failed
+// open is not remembered: weights installed afterwards (models download) are picked up by the next page without a
+// restart. A runner is only closed while no page uses it: acquire counts the users, and the idle timer and close
+// leave a runner that is in use to its last user.
 type lazyRunner[T interface{ Close() error }] struct {
 	open func() (T, error)
 
-	mu sync.Mutex
-	v  T
-	ok bool
+	mu     sync.Mutex
+	v      T
+	ok     bool
+	busy   int  // pages running on v
+	gen    int  // changes at every use, so that a timer set for an earlier idle period does nothing
+	closed bool // close was called: nothing opens again
+	timer  *time.Timer
 }
 
-func (l *lazyRunner[T]) get() (T, error) {
+var errFallbackClosed = errors.New("the plugin is shutting down")
+
+// acquire returns the runner, opening it when needed, and a release function that the caller must call when its
+// page is done with the runner. After idle without a user the runner is closed (idle <= 0: never).
+func (l *lazyRunner[T]) acquire(idle time.Duration) (v T, release func(), err error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if l.ok {
-		return l.v, nil
+	var zero T
+	if l.closed {
+		return zero, nil, errFallbackClosed
 	}
-	v, err := l.open()
-	if err != nil {
-		var zero T
-		return zero, err
+	if !l.ok {
+		o, err := l.open()
+		if err != nil {
+			return zero, nil, err
+		}
+		l.v, l.ok = o, true
 	}
-	l.v, l.ok = v, true
-	return v, nil
+	l.busy++
+	l.gen++
+	if l.timer != nil {
+		l.timer.Stop()
+		l.timer = nil
+	}
+	var once sync.Once
+	return l.v, func() {
+		once.Do(func() {
+			l.mu.Lock()
+			defer l.mu.Unlock()
+			l.busy--
+			if l.busy > 0 {
+				return
+			}
+			if l.closed {
+				l.shut()
+				return
+			}
+			if idle > 0 && l.ok {
+				l.gen++
+				gen := l.gen
+				l.timer = time.AfterFunc(idle, func() { l.unload(gen) })
+			}
+		})
+	}, nil
 }
 
+// shut closes the runner; the caller holds mu and no page uses it.
+func (l *lazyRunner[T]) shut() {
+	if l.ok {
+		l.ok = false
+		_ = l.v.Close()
+	}
+}
+
+// unload closes the runner when nothing has used it since the timer of gen was set.
+func (l *lazyRunner[T]) unload(gen int) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.gen == gen && l.busy == 0 && !l.closed {
+		l.timer = nil
+		l.shut()
+	}
+}
+
+// loaded reports whether the runner is open.
+func (l *lazyRunner[T]) loaded() bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.ok
+}
+
+// close closes the runner, now when no page uses it, else when the last page is done; nothing opens again.
 func (l *lazyRunner[T]) close() error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if !l.ok {
-		return nil
+	l.closed = true
+	if l.timer != nil {
+		l.timer.Stop()
+		l.timer = nil
 	}
-	l.ok = false
-	return l.v.Close()
+	if l.busy == 0 {
+		l.shut()
+	}
+	return nil
 }
 
-// onOutage returns the local runner for a failed remote call, or the error to
-// give instead.
-func onOutage[T interface{ Close() error }](ctx context.Context, r *Remote, l *lazyRunner[T], stage string, err error) (T, error) {
+// onOutage returns the local runner for a failed remote call, with the release function to call when the page is
+// done with it, or the error to give instead.
+func onOutage[T interface{ Close() error }](ctx context.Context, r *Remote, l *lazyRunner[T], stage string, err error) (T, func(), error) {
 	label := StageLabel(stage)
 	var zero T
 	if !r.UsesLocalFallback(ctx, err) {
-		return zero, err
+		return zero, nil, err
 	}
-	loc, lerr := l.get()
+	loc, release, lerr := l.acquire(r.FallbackIdle())
 	if lerr != nil {
-		return zero, FallbackFailed(label, err, lerr)
+		return zero, nil, FallbackFailed(label, err, lerr)
 	}
 	r.NoteStage(stage, err)
-	return loc, nil
+	return loc, release, nil
 }
 
 // fbLayout, fbDet and fbRec run a stage on the server and, in an outage, on the
@@ -255,10 +357,11 @@ func (f *fbLayout) Run(ctx context.Context, chw []float32) (scores, regs [4][]fl
 		return scores, regs, nil
 	}
 	remoteErr := err
-	loc, err := onOutage(ctx, f.r, &f.local, StageLayout, remoteErr)
+	loc, release, err := onOutage(ctx, f.r, &f.local, StageLayout, remoteErr)
 	if err != nil {
 		return scores, regs, err
 	}
+	defer release()
 	scores, regs, err = loc.Run(ctx, chw)
 	if err != nil {
 		return scores, regs, FallbackRunFailed("layout", remoteErr, err)
@@ -281,10 +384,11 @@ func (f *fbDet) Run(ctx context.Context, data []float32, h, w int) ([]float32, i
 		return p, oh, ow, nil
 	}
 	remoteErr := err
-	loc, err := onOutage(ctx, f.r, &f.local, StageDet, remoteErr)
+	loc, release, err := onOutage(ctx, f.r, &f.local, StageDet, remoteErr)
 	if err != nil {
 		return nil, 0, 0, err
 	}
+	defer release()
 	p, oh, ow, err = loc.Run(ctx, data, h, w)
 	if err != nil {
 		return nil, 0, 0, FallbackRunFailed("text detection", remoteErr, err)
@@ -307,10 +411,11 @@ func (f *fbRec) Run(ctx context.Context, data []float32, n, w int) ([]float32, i
 		return p, steps, classes, nil
 	}
 	remoteErr := err
-	loc, err := onOutage(ctx, f.r, &f.local, StageRec, remoteErr)
+	loc, release, err := onOutage(ctx, f.r, &f.local, StageRec, remoteErr)
 	if err != nil {
 		return nil, 0, 0, err
 	}
+	defer release()
 	p, steps, classes, err = loc.Run(ctx, data, n, w)
 	if err != nil {
 		return nil, 0, 0, FallbackRunFailed("text recognition", remoteErr, err)

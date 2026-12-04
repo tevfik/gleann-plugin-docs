@@ -22,6 +22,13 @@
   runs remotely and `infer_fallback` is `local`. `models download` (`--indra` for Indra) now also fetches the files of
   the remote stages in that mode; nothing is downloaded by itself.
 
+### Added (idle unload)
+- `infer_fallback_idle` (`GLEANN_DOCS_INFER_FALLBACK_IDLE`, a duration such as `30s` or `10m`, default `10m`, `0` =
+  never): a local fallback model that no page has used for that long is unloaded, and the next outage opens it again.
+  Unloading waits for a page that is running on the model, so it cannot be closed under it; closing at shutdown does
+  the same (the earlier `lazyRunner.close` race). Applies to the PP-OCR stages and the Indra stages. An invalid value
+  logs one warning and means the default.
+
 ### Fixed
 - A server that drops packets no longer costs a probe timeout (5 s) per page while a document runs on the fallback:
   the first call of a conversation probes a down server, and when that fails the rest of the conversation runs on the

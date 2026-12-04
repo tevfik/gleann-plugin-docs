@@ -282,3 +282,53 @@ func TestOutageFallbackMatchesAllLocalRealModels(t *testing.T) {
 		t.Fatalf("with the server down: %q, %v; want %q", got, err, want)
 	}
 }
+
+// The sessions an outage opened are closed after FallbackIdle without a page, and the next outage opens them again;
+// the page that is running is never left without its sessions (the unload waits for the parser's lock).
+func TestIdleFallbackSessionsAreUnloadedAndReopened(t *testing.T) {
+	dir := os.Getenv(ModelDirEnv)
+	if dir == "" || !Installed(dir) {
+		t.Skipf("%s unset or the 1.2.0 models are not there", ModelDirEnv)
+	}
+	if _, err := docparser.FindORTLibrary(); err != nil {
+		t.Skipf("ONNX Runtime not found: %v", err)
+	}
+	pg := textPage(1200, 600, 60, 120, []string{"Quarterly Inventory Report", "The warehouse received three shipments", "Deliveries were on time"})
+	img := image.NewGray(image.Rect(0, 0, pg.W, pg.H))
+	copy(img.Pix, pg.Pix)
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	url := "http://" + ln.Addr().String()
+	ln.Close()
+	s := &docparser.InferSettings{URL: url, Stages: docparser.IndraStages, Models: map[string]string{}, Timeout: 5 * time.Second,
+		MaxInflight: 2, MaxResponseMB: 64, IndraOrderLines: docparser.DefaultIndraOrderLines, Fallback: docparser.FallbackLocal,
+		FallbackIdle: 300 * time.Millisecond}
+	p, err := NewParserWith(dir, 2, Options{Infer: s})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.Close()
+	first, err := p.ParsePage(context.Background(), img)
+	if err != nil || !strings.Contains(first, "Quarterly") {
+		t.Fatalf("first page: %q, %v", first, err)
+	}
+	if !p.m.fallbackLoaded() {
+		t.Fatal("the fallback sessions are not open after an outage")
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	for p.m.fallbackLoaded() && time.Now().Before(deadline) {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if p.m.fallbackLoaded() || p.m.det != nil || p.m.rec != nil || p.m.order != nil {
+		t.Fatal("the idle fallback sessions were not unloaded")
+	}
+	again, err := p.ParsePage(context.Background(), img)
+	if err != nil || again != first {
+		t.Fatalf("after the unload: %q, %v; want %q", again, err, first)
+	}
+	if !p.m.fallbackLoaded() {
+		t.Error("the next outage did not open the sessions again")
+	}
+}

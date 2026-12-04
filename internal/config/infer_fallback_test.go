@@ -173,3 +173,28 @@ type settingsModel struct {
 	installed bool
 	note      string
 }
+
+func TestFallbackIdleSetting(t *testing.T) {
+	t.Setenv(ConfigEnv, filepath.Join(t.TempDir(), "docs.json"))
+	r := Settings()
+	c := &Config{}
+	for _, tc := range []struct{ in, stored string }{{"30s", "30s"}, {"0", "0"}, {"10m0s", ""}, {"", ""}} {
+		if _, errs := r.Update(c, map[string]any{"infer_fallback_idle": tc.in}); len(errs) > 0 || c.InferFallbackIdle != tc.stored {
+			t.Errorf("%q: stored %q, %v", tc.in, c.InferFallbackIdle, errs)
+		}
+	}
+	for _, bad := range []string{"soon", "-5m", "99999h"} {
+		if _, errs := r.Update(&Config{}, map[string]any{"infer_fallback_idle": bad}); len(errs) == 0 {
+			t.Errorf("%q was accepted", bad)
+		}
+		if err := (&Config{InferFallbackIdle: bad}).Validate(); err == nil || !strings.Contains(err.Error(), "infer_fallback_idle") {
+			t.Errorf("%q in the file: %v", bad, err)
+		}
+	}
+	if got := (&Config{Completed: true, InferURL: "https://h", InferFallbackIdle: "45s"}).Env()[docparser.InferFallbackIdleEnv]; got != "45s" {
+		t.Errorf("env = %q", got)
+	}
+	if _, set := (&Config{Completed: true, InferURL: "https://h"}).Env()[docparser.InferFallbackIdleEnv]; set {
+		t.Error("the default is exported")
+	}
+}

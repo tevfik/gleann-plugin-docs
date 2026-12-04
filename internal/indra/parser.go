@@ -31,6 +31,10 @@ type Parser struct {
 	NoDeskew bool
 	// LogTimings logs the stage times of each page (default from GLEANN_INDRA_TIMINGS=1).
 	LogTimings bool
+
+	idleTimer *time.Timer // unloads the sessions an outage opened, after FallbackIdle without a page
+	idleGen   int
+	closed    bool
 }
 
 // NewParser opens the model directory.
@@ -77,8 +81,43 @@ func NewParserWith(dir string, threads int, opt Options) (*Parser, error) {
 	return &Parser{m: m, NoDeskew: os.Getenv(DeskewEnv) == "0", LogTimings: os.Getenv(TimingsEnv) == "1"}, nil
 }
 
-// Close releases the ONNX sessions.
-func (p *Parser) Close() error { p.m.Close(); return nil }
+// Close releases the ONNX sessions, once the page being read is done.
+func (p *Parser) Close() error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.closed = true
+	if p.idleTimer != nil {
+		p.idleTimer.Stop()
+		p.idleTimer = nil
+	}
+	p.m.Close()
+	return nil
+}
+
+// scheduleUnload (the caller holds p.mu, after a page) arms the timer that closes the local sessions an outage
+// opened once FallbackIdle has passed without a page. A page that starts first makes the timer do nothing: the
+// timer takes p.mu and checks that no page ran since.
+func (p *Parser) scheduleUnload() {
+	if p.idleTimer != nil {
+		p.idleTimer.Stop()
+		p.idleTimer = nil
+	}
+	p.idleGen++
+	r := p.Remote()
+	idle := r.FallbackIdle()
+	if idle <= 0 || p.closed || !p.m.fallbackLoaded() {
+		return
+	}
+	gen := p.idleGen
+	p.idleTimer = time.AfterFunc(idle, func() {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		if gen == p.idleGen && !p.closed {
+			p.m.closeFallback()
+			p.idleTimer = nil
+		}
+	})
+}
 
 // page is the assembled result for one page.
 type page struct {
@@ -91,6 +130,7 @@ type page struct {
 
 func (p *Parser) read(ctx context.Context, img image.Image) (*page, error) {
 	p.m.ctx = ctx // the caller holds p.mu: one page at a time
+	defer p.scheduleUnload()
 	t0 := time.Now()
 	g := FromImage(img)
 	skew := 0.0

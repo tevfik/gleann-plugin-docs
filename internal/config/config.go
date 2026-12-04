@@ -78,7 +78,10 @@ type Config struct {
 	InferIndraClasses    string `json:"infer_indra_classes,omitempty"` // "" = auto
 	// InferFallback is what a stage does when the inference server is unavailable: "" or "local" runs it on the
 	// local model when that is installed, "error" fails the conversion with a 503.
-	InferFallback        string `json:"infer_fallback,omitempty"`
+	InferFallback string `json:"infer_fallback,omitempty"`
+	// InferFallbackIdle is how long an idle local fallback model stays loaded: "" = 10m, "0" = until the plugin
+	// stops, else a duration such as 30s or 10m.
+	InferFallbackIdle    string `json:"infer_fallback_idle,omitempty"`
 	InferIndraOrderLines int    `json:"infer_indra_order_lines,omitempty"` // 0 = 256
 	InferTimeout         int    `json:"infer_timeout,omitempty"`           // seconds per call (0 = 60)
 	InferMaxInflight     int    `json:"infer_max_inflight,omitempty"`      // concurrent calls (0 = 4)
@@ -201,6 +204,9 @@ func (c *Config) Validate() error {
 
 // validateInfer checks the remote inference settings the way the engine reads them.
 func (c *Config) validateInfer() error {
+	if _, err := docparser.ParseFallbackIdle(c.InferFallbackIdle); err != nil {
+		return fmt.Errorf("infer_fallback_idle %q: %w", c.InferFallbackIdle, err)
+	}
 	if _, err := docparser.ParseFallback(c.InferFallback); err != nil {
 		return fmt.Errorf("infer_fallback %q: %w", c.InferFallback, err)
 	}
@@ -330,7 +336,7 @@ func (c *Config) Env() map[string]string {
 			docparser.InferModelLayoutEnv: c.InferModelLayout, docparser.InferModelDetEnv: c.InferModelDet, docparser.InferModelRecEnv: c.InferModelRec,
 			docparser.InferModelIndraDetEnv: c.InferModelIndraDet, docparser.InferModelIndraRecEnv: c.InferModelIndraRec,
 			docparser.InferModelIndraOrderEnv: c.InferModelIndraOrder, docparser.InferIndraClassesEnv: c.InferIndraClasses,
-			docparser.InferFallbackEnv: c.InferFallback,
+			docparser.InferFallbackEnv: c.InferFallback, docparser.InferFallbackIdleEnv: c.InferFallbackIdle,
 		} {
 			if v != "" {
 				env[name] = v
