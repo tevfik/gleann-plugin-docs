@@ -92,10 +92,11 @@ type Remote struct {
 
 	pm chan struct{} // one probe at a time (a token held while probing)
 
-	nmu        sync.Mutex
-	rechecked  map[string]time.Time // stage -> when a recheck last found the model fine
-	flights    map[string]*recheckFlight
-	stageKinds map[string]string // stage -> kind of the outage it runs locally for, "" while remote (see NoteStage)
+	nmu         sync.Mutex
+	rechecked   map[string]time.Time // stage -> when a recheck last found the model fine
+	flights     map[string]*recheckFlight
+	stageHealth map[string]string // stage -> outage kind its last call met, for /health; a passed probe clears what it can see
+	stageKinds  map[string]string // stage -> kind of the outage it runs locally for, "" while remote (see NoteStage)
 
 	mu         sync.Mutex
 	ready      bool
@@ -302,10 +303,27 @@ func (r *Remote) probeSince(ctx context.Context, since time.Time) error {
 		r.ready, r.kind, r.detail, r.names = true, "", "", names
 	}
 	r.mu.Unlock()
+	if err == nil {
+		r.clearProbeVisible()
+	}
 	if r.onProbe != nil {
 		r.onProbe(err)
 	}
 	return err
+}
+
+// clearProbeVisible drops, from what /health reports per stage, the outages a passing probe rules out: an
+// unreachable, refusing, redirecting or mismatched server, or a missing model. A refusal of the inference call itself
+// (not_ready: 429, 502, 503, 504) stays, because a ready check that passes cannot rule it out; a call of the stage
+// that succeeds clears it.
+func (r *Remote) clearProbeVisible() {
+	r.nmu.Lock()
+	defer r.nmu.Unlock()
+	for stage, kind := range r.stageHealth {
+		if kind != "not_ready" {
+			delete(r.stageHealth, stage)
+		}
+	}
 }
 
 func kindOf(err error) string {
@@ -420,6 +438,31 @@ func (r *Remote) infer(ctx context.Context, stage string, in func(inName string)
 // last probe found. A failure that means the server is unusable opens the
 // circuit (and is an oip.ErrInferUnavailable); a failure of one call does not.
 func (r *Remote) Infer(ctx context.Context, stage string, in func(StageNames) []oip.Tensor, outputs func(StageNames) []oip.OutputSpec) ([]oip.Tensor, error) {
+	res, err := r.inferStage(ctx, stage, in, outputs)
+	r.noteHealth(stage, err)
+	return res, err
+}
+
+// noteHealth keeps, for /health, what the last call of the stage met: the kind of an outage, which stays until a call
+// of the stage succeeds (or a probe rules it out, see clearProbeVisible). This covers a stage that runs no local
+// fallback too, where an overloaded server would otherwise read ok after a passed probe while every call fails.
+func (r *Remote) noteHealth(stage string, err error) {
+	if err != nil && !errors.Is(err, oip.ErrInferUnavailable) {
+		return // not an outage: a page problem says nothing about the server
+	}
+	r.nmu.Lock()
+	defer r.nmu.Unlock()
+	if err == nil {
+		delete(r.stageHealth, stage)
+		return
+	}
+	if r.stageHealth == nil {
+		r.stageHealth = map[string]string{}
+	}
+	r.stageHealth[stage] = KindName(oip.Kind(err))
+}
+
+func (r *Remote) inferStage(ctx context.Context, stage string, in func(StageNames) []oip.Tensor, outputs func(StageNames) []oip.OutputSpec) ([]oip.Tensor, error) {
 	if err := r.gate(ctx); err != nil {
 		return nil, err
 	}

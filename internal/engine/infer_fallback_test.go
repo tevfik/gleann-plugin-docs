@@ -562,3 +562,82 @@ func TestHealthFollowsWhatTheStagesDidNotTheCircuit(t *testing.T) {
 		t.Errorf("health after recovery: %v", st)
 	}
 }
+
+// An outage a probe can see ends when a probe passes: an idle plugin reads ok again without a conversion. A refusal of
+// the inference call itself (not_ready) is not something a ready check can rule out, so it stays until a call of the
+// stage succeeds.
+func TestHealthClearsProbeVisibleOutagesWhenAProbePasses(t *testing.T) {
+	models := realPPOCR(t)
+	srv := oiptest.New(t, oiptest.Models())
+	eng := ppocrEngine(t, srv.URL, "local", models)
+	srv.SetFault("unauthorized")
+	if _, _, err := eng.Convert(context.Background(), fixtureAbs(t)); err != nil {
+		t.Fatal(err)
+	}
+	if st := eng.InferenceStatus(); st["status"] != "degraded" || st["remote"] != "unauthorized" {
+		t.Fatalf("during the outage: %v", st)
+	}
+	srv.SetFault("")
+	if err := eng.remote().Probe(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	st := eng.InferenceStatus()
+	if st["status"] != "ok" || st["remote"] != "ready" {
+		t.Errorf("server fixed and probe passed, no conversion: %v", st)
+	}
+	for stage, v := range st["stage_state"].(map[string]any) {
+		if s, _ := v.(map[string]any); s["state"] != "remote" {
+			t.Errorf("stage %s reads %v", stage, v)
+		}
+	}
+}
+
+func TestHealthKeepsNotReadyAfterAPassedProbe(t *testing.T) {
+	for _, mode := range []string{"local", "error"} {
+		t.Run(mode, func(t *testing.T) {
+			models := realPPOCR(t)
+			srv := oiptest.New(t, oiptest.Models())
+			var busy atomic.Bool
+			busy.Store(true)
+			srv.Intercept = func(w http.ResponseWriter, r *http.Request) bool {
+				if busy.Load() && r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/infer") {
+					http.Error(w, "busy", http.StatusServiceUnavailable)
+					return true
+				}
+				return false
+			}
+			eng := ppocrEngine(t, srv.URL, mode, models)
+			_, _, err := eng.Convert(context.Background(), fixtureAbs(t))
+			if mode == "error" && !errors.Is(err, oip.ErrInferUnavailable) {
+				t.Fatalf("error mode: %v", err)
+			}
+			if err := eng.remote().Probe(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			st := eng.InferenceStatus()
+			want := map[string]string{"local": "fallback", "error": "unavailable"}[mode]
+			if st["status"] != "degraded" {
+				t.Errorf("health after a passed probe on an overloaded server: %v", st)
+			}
+			seen := 0
+			for stage, v := range st["stage_state"].(map[string]any) {
+				s, _ := v.(map[string]any)
+				if s["state"] == want && s["kind"] == "not_ready" {
+					seen++
+				} else if mode == "local" {
+					t.Errorf("stage %s reads %v, want %s/not_ready", stage, v, want)
+				}
+			}
+			if seen == 0 {
+				t.Errorf("no stage reads %s/not_ready: %v", want, st)
+			}
+			busy.Store(false)
+			if _, _, err := eng.Convert(context.Background(), fixtureAbs(t)); err != nil {
+				t.Fatal(err)
+			}
+			if st := eng.InferenceStatus(); st["status"] != "ok" {
+				t.Errorf("after a call went through: %v", st)
+			}
+		})
+	}
+}
