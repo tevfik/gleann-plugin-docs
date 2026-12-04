@@ -228,12 +228,15 @@ gleann-plugin-docs config set infer_token -          # reads the key from standa
 | Setting (config file / environment) | Default | Meaning |
 |---|---|---|
 | `infer_url` / `GLEANN_DOCS_INFER_URL` | empty | server address (`http://` or `https://`, an optional path prefix, no user name, query or fragment). Empty: every model runs locally, exactly as before |
-| `infer_stages` / `GLEANN_DOCS_INFER_STAGES` | all three | which stages run remotely: `layout`, `det`, `rec`, comma separated. The others run locally, so `det,rec` keeps page layout on this machine |
+| `infer_stages` / `GLEANN_DOCS_INFER_STAGES` | `layout,det,rec` | which stages run remotely: `layout`, `det`, `rec` for the PP-OCR parser, `indra_det`, `indra_rec`, `indra_order` for the Indra engine (see below), comma separated. The others run locally, so `det,rec` keeps page layout on this machine. The Indra stages are never in the default |
 | `infer_token` / `GLEANN_DOCS_INFER_TOKEN` | empty | the key, sent as `Authorization: Bearer <key>` |
 | `infer_token_file` / `GLEANN_DOCS_INFER_TOKEN_FILE` | empty | a file holding the key (a systemd credential, a mounted secret); preferred over `infer_token` |
 | `infer_auth_header` / `GLEANN_DOCS_INFER_AUTH_HEADER` | `Authorization` | another header to carry the key as is (not `Host`, `Content-*`, `Inference-*` and the like) |
 | `infer_allow_plaintext` / `GLEANN_DOCS_INFER_ALLOW_PLAINTEXT` | off | allow `http://` to a host that is not this machine when a key is set (the key and the page images then cross the network in clear) |
 | `infer_model_layout`, `infer_model_det`, `infer_model_rec` / `GLEANN_DOCS_INFER_MODEL_LAYOUT`, `_DET`, `_REC` | `layout_publaynet`, `ppocrv5_mobile_det`, `ppocrv5_latin_rec` | model names on the server, optionally `name@version` |
+| `infer_model_indra_det`, `infer_model_indra_rec`, `infer_model_indra_order` / `GLEANN_DOCS_INFER_MODEL_INDRA_DET`, `_REC`, `_ORDER` | `indra_det`, `indra_rec`, `indra_order` | Indra model names on the server, optionally `name@version` |
+| `infer_indra_classes` / `GLEANN_DOCS_INFER_INDRA_CLASSES` | `auto` | the remote Indra recogniser's character set: `auto` (by the class count the server declares), `full` or `tr-en` |
+| `infer_indra_order_lines` / `GLEANN_DOCS_INFER_INDRA_ORDER_LINES` | 256 | most lines one remote reading-order request carries (2 to 100000) |
 | `infer_timeout` / `GLEANN_DOCS_INFER_TIMEOUT` | 60 | seconds one model call may take, retries included (1 to 900) |
 | `infer_max_inflight` / `GLEANN_DOCS_INFER_MAX_INFLIGHT` | 4 | concurrent calls, shared by every conversion (1 to 64); with a remote recogniser this is also the number of line workers |
 | `infer_max_response_mb` / `GLEANN_DOCS_INFER_MAX_RESPONSE_MB` | 256 | upper limit on one response (1 to 4096) |
@@ -296,7 +299,52 @@ the other models, or embedded with `-tags embedmodels`); a stage left local stil
 start-up fetches only what the local stages use, and so do `models download|verify|list` (without `--profile all`),
 the model catalog (`/models`) and the setup screen: they follow `infer_url` and `infer_stages` from the config file
 or the environment, and with all three stages remote they ask for no ONNX Runtime and no `.onnx` file. Selecting the
-Indra engine or `--profile all` still lists everything.
+Indra engine lists the files of its local stages (see below) and `--profile all` still lists everything.
+
+### Indra OCR on the server
+
+With `engine: indra`, the Indra detector, line recogniser and reading-order model can run remotely too: name
+`indra_det`, `indra_rec` and `indra_order` (any subset) in `infer_stages`. The engine reads only the Indra stages
+of the list (the PP-OCR stages apply to the PP-OCR parser) and runs the other stages on local ONNX Runtime
+sessions. With an address and no Indra stage named, the Indra models run locally as before. Everything around the
+models (deskew, ink maps, line crops, CTC and order decoding, line splitting, blocks, Markdown) stays in the plugin.
+Tensors are FP32, NCHW and grey (one channel); the tensor names are read from the model metadata. A dimension
+the server declares as `-1` gets the natural size. A fixed height, width or line count is refused at start-up
+(the plugin neither pads nor resizes to a compiled shape).
+
+| Stage | Input | Output |
+|---|---|---|
+| `indra_det` | `[1,1,-1,-1]`: the page ink map (0 = paper), height and width multiples of 32 | `[1,C,h/2,w/2]`, C from 3 to 16: core logit, distance to the line top, distance to the line bottom |
+| `indra_rec` | `[1,1,96,-1]`: one line crop (ink 0 to 1) at its natural width, one request per line | `[1,T,C]`, `[1,1,T,C]` or `[1,C,1,T]` (classes on axis 1, NCHW like the other two stages): logits per step over C classes, class 0 the blank. The axis of the classes must be clear from the declared shape (`[1,-1,-1,-1]` is refused) |
+| `indra_order` | `[1,1,-1,722]`: one packed row per line: 16 line features, a line flag (1), an image flag (1), the 12 x 48 line thumbnail, and 4 x 32 sin/cos position features of the box corners | one output `[1,N,2N+10]` (or `[1,N,1,2N+10]`): per line the N order logits, the 10 block-class logits and the N same-block logits side by side on the last axis; or the three outputs `a` `[1,N,N]`, `cls` `[1,N,10]`, `same` `[1,N,N]` as the local model has them |
+
+**Padding and bucket sizes.** A server that pads to a compiled size must pad the page map right and below with 0
+(no ink) and the recogniser crop to the right with -1 (the step mask); the plugin sends natural sizes and pads nothing.
+It accepts answers at a bucket size larger than the input: the detector map is cut to the page's top-left corner,
+the recogniser's first (w+3)/4 steps are read, and an order answer for N lines is cut to the first n rows and columns
+(the response caps allow for it, up to `infer_indra_order_lines` lines: set `infer_indra_order_lines` to at least the
+server's order bucket size, or every page is a bad answer without the local fallback).
+
+The local reading-order model takes four inputs, one of them a boolean mask; the JSON/FP32 wire cannot carry that,
+so a remote order model must take the packed row.
+
+**Recogniser classes.** An accelerator build of the recogniser may serve a reduced vocabulary. The plugin knows two
+class sets: the full vocabulary (1698 classes) and the Turkish + English subset (347 classes: the blank and 346
+tokens, in vocabulary order: printable ASCII, the Turkish letters and circumflexed vowels, common typographic
+symbols and the LaTeX tokens made of those). `infer_indra_classes: auto` picks by the class count the server
+declares (a dimension of `-1` is checked on every response); `full` and `tr-en` insist on one. Any other count is
+refused. The subset needs the 1.2.0 `meta.json` vocabulary, which holds all of its tokens in order.
+
+**Reading-order limit.** The order model compares every line with every other, so a page's order is global. A page
+with more lines than `infer_indra_order_lines`, or one the server refuses (HTTP 400, 413 or 422), is therefore
+ordered whole by the local order model rather than cut into chunks (chunks would lose the order between them). That
+needs `order.onnx` and ONNX Runtime on this machine: setup always lists `order.onnx` and `meta.json` (the
+vocabulary), and the detector and recogniser files only when those stages are local. With all three stages remote,
+ONNX Runtime is not requested by setup, and a page over the limit is ordered by the local model when ONNX Runtime and
+`order.onnx` are installed (the runtime is loaded the first time it is needed) and fails with a message that says what
+is missing otherwise; raise `infer_indra_order_lines` to the server's real limit or install both. A server that is down, not ready, refuses the
+credential or no longer serves a model fails the conversion with 503, as for the PP-OCR stages; a bad answer fails
+that page only.
 
 **Limits.** JSON with FP32 is the only encoding. It proves that the remote path reads a page exactly as the local one
 does, not that it is faster: a dense page moves hundreds of megabytes of decimal text, which can cost more CPU than the

@@ -3,6 +3,7 @@ package indra
 import (
 	"os"
 	"path/filepath"
+	"slices"
 
 	"github.com/tevfik/gleann-plugin-docs/internal/docparser"
 )
@@ -63,4 +64,30 @@ func Installed(dir string) bool {
 		}
 	}
 	return true
+}
+
+// ModelsFor lists the files needed when the given Indra stages run on an inference server: the vocabulary
+// (meta.json) and the order model always (the local order model orders pages the server does not take), the
+// detector and the recogniser unless they are remote.
+func ModelsFor(remote []string) []docparser.ModelSpec {
+	var specs []docparser.ModelSpec
+	for _, m := range Models() {
+		if (m.Name == "det" && slices.Contains(remote, docparser.StageIndraDet)) ||
+			(m.Name == "rec" && slices.Contains(remote, docparser.StageIndraRec)) {
+			continue
+		}
+		specs = append(specs, m)
+	}
+	return specs
+}
+
+// NeedsONNXRuntimeFor reports whether a local session may run: not when all three stages are remote. A page the
+// server does not order then fails unless the runtime and order.onnx are installed (see ModelsFor).
+func NeedsONNXRuntimeFor(remote []string) bool {
+	for _, st := range docparser.IndraStages {
+		if !slices.Contains(remote, st) {
+			return true
+		}
+	}
+	return false
 }

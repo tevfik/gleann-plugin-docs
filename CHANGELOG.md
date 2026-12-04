@@ -8,6 +8,17 @@
   bilinear warp equal to OpenCV 4.x `warpAffine`. Tilts under 0.3 degrees are left alone. `GLEANN_INDRA_DESKEW=0`
   turns it off, `GLEANN_INDRA_TIMINGS=1` logs the stage times of each page.
 
+- Remote inference for the Indra engine: `indra_det`, `indra_rec` and `indra_order` can be named in `infer_stages`
+  (`GLEANN_DOCS_INFER_STAGES`) to run the Indra detector, recogniser and reading-order model on an Open Inference
+  server with FP32 grey NCHW tensors; the other stages stay on ONNX Runtime. New settings (config file, TUI, web
+  settings, environment): `infer_model_indra_det`, `_rec`, `_order` (default `indra_det`, `indra_rec`,
+  `indra_order`), `infer_indra_classes` (`auto`, `full` or `tr-en`: the recogniser's full vocabulary or its
+  347-class Turkish + English subset, `auto` by the declared class count) and `infer_indra_order_lines` (256). Model
+  metadata is checked at start-up; the reading-order model takes one packed row per line and may answer one
+  concatenated output or the local model's three outputs; a page over the line limit, or one the server refuses, is
+  ordered whole by the local order model. Errors are handled like the PP-OCR stages. With an address and no Indra
+  stage named, nothing changes. See "Indra OCR on the server" in the README.
+
 ### Changed
 - Indra OCR engine: upgraded to Indra OCR 1.2.0 (Hugging Face tag v1.2.0, revision a04fa100e778, files pinned by
   SHA-256 and size). The recogniser reads the new logits output (line confidence is the softmax peak) and the

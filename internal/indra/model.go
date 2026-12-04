@@ -5,11 +5,13 @@
 package indra
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"unicode"
 	"unicode/utf8"
 
@@ -38,10 +40,30 @@ type Model struct {
 	window          int
 	hasCommands     bool // the vocabulary holds LaTeX command tokens (\\Delta)
 	thumbH, thumbW  int  // the order model's line thumbnail size (rows, columns)
+
+	dir     string
+	threads int
+	rem     *remoteIndra // the stages that run on an inference server, nil when none does
+	ctx     context.Context
+	ordOnce sync.Once // opens the local order model for a page the server does not order
+	ordErr  error
+
+	// orderLocal replaces the ONNX order model as the page fallback (tests).
+	orderLocal func(g *Gray, lines []Line, feats []float32) (a, cls, same []float32, err error)
+}
+
+// Options of OpenWith.
+type Options struct {
+	// Infer, when it names Indra stages (indra_det, indra_rec, indra_order), runs those on the
+	// inference server it describes; the other stages run on local ONNX Runtime sessions.
+	Infer *docparser.InferSettings
 }
 
 // Open loads det.onnx, rec.onnx, order.onnx and meta.json from dir.
-func Open(dir string, threads int) (*Model, error) {
+func Open(dir string, threads int) (*Model, error) { return OpenWith(dir, threads, Options{}) }
+
+// OpenWith is Open with options. A stage that runs on the server needs no local model file or session.
+func OpenWith(dir string, threads int, opt Options) (*Model, error) {
 	raw, err := os.ReadFile(filepath.Join(dir, "meta.json"))
 	if err != nil {
 		return nil, err
@@ -66,44 +88,71 @@ func Open(dir string, threads int) (*Model, error) {
 			m.hasCommands = true
 		}
 	}
-	load := func(name string, in, out []string) (*ort.DynamicAdvancedSession, error) {
-		b, err := os.ReadFile(filepath.Join(dir, name))
-		if err != nil {
+	m.dir, m.threads = dir, threads
+	if opt.Infer != nil {
+		if stages := indraStagesOf(opt.Infer); len(stages) > 0 {
+			if m.rem, err = newRemoteIndra(m, opt.Infer, stages); err != nil {
+				return nil, err
+			}
+		}
+	}
+	if !m.rem.has(docparser.StageIndraDet) {
+		if m.det, err = m.load("det.onnx", []string{"x"}, []string{"out"}); err != nil {
+			m.Close()
 			return nil, err
 		}
-		return docparser.NewSession(b, in, out, threads)
 	}
-	if m.det, err = load("det.onnx", []string{"x"}, []string{"out"}); err != nil {
-		return nil, err
+	if !m.rem.has(docparser.StageIndraRec) {
+		// onnxruntime_go does not check output names when it makes a session: read them first, so a pre-1.2.0
+		// recogniser fails here and not on the first page.
+		if err := docparser.InitRuntime(); err != nil {
+			m.Close()
+			return nil, err
+		}
+		if _, outs, err := ort.GetInputOutputInfo(filepath.Join(dir, "rec.onnx")); err != nil {
+			m.Close()
+			return nil, fmt.Errorf("indra rec.onnx: %w", err)
+		} else if err := checkRecOutputs(outs); err != nil {
+			m.Close()
+			return nil, err
+		}
+		if m.rec, err = m.load("rec.onnx", []string{"x", "widths"}, []string{"lengths", "logits"}); err != nil {
+			m.Close()
+			return nil, fmt.Errorf("indra rec.onnx: %w", err)
+		}
 	}
-	// onnxruntime_go does not check output names when it makes a session: read them first, so a pre-1.2.0
-	// recogniser fails here and not on the first page.
-	if _, outs, err := ort.GetInputOutputInfo(filepath.Join(dir, "rec.onnx")); err != nil {
-		m.Close()
-		return nil, fmt.Errorf("indra rec.onnx: %w", err)
-	} else if err := checkRecOutputs(outs); err != nil {
-		m.Close()
-		return nil, err
-	}
-	if m.rec, err = load("rec.onnx", []string{"x", "widths"}, []string{"lengths", "logits"}); err != nil {
-		m.Close()
-		return nil, fmt.Errorf("indra rec.onnx: %w", err)
-	}
-	// The 1.2.0 order model reads line thumbnails next to the line features.
-	ins, _, err := ort.GetInputOutputInfo(filepath.Join(dir, "order.onnx"))
-	if err != nil {
-		m.Close()
-		return nil, fmt.Errorf("indra order.onnx: %w", err)
-	}
-	if m.thumbH, m.thumbW, err = thumbShape(ins); err != nil {
-		m.Close()
-		return nil, err
-	}
-	if m.order, err = load("order.onnx", []string{"feats", "mask", "thumbs", "has_img"}, []string{"a", "cls", "same"}); err != nil {
-		m.Close()
-		return nil, err
+	// With a remote order stage the local model is opened when a page needs it (see orderLogits).
+	if !m.rem.has(docparser.StageIndraOrder) {
+		if err := m.openOrder(); err != nil {
+			m.Close()
+			return nil, err
+		}
 	}
 	return m, nil
+}
+
+func (m *Model) load(name string, in, out []string) (*ort.DynamicAdvancedSession, error) {
+	b, err := os.ReadFile(filepath.Join(m.dir, name))
+	if err != nil {
+		return nil, err
+	}
+	return docparser.NewSession(b, in, out, m.threads)
+}
+
+// openOrder loads the local order model. The 1.2.0 one reads line thumbnails next to the line features.
+func (m *Model) openOrder() error {
+	if err := docparser.InitRuntime(); err != nil {
+		return err
+	}
+	ins, _, err := ort.GetInputOutputInfo(filepath.Join(m.dir, "order.onnx"))
+	if err != nil {
+		return fmt.Errorf("indra order.onnx: %w", err)
+	}
+	if m.thumbH, m.thumbW, err = thumbShape(ins); err != nil {
+		return err
+	}
+	m.order, err = m.load("order.onnx", []string{"feats", "mask", "thumbs", "has_img"}, []string{"a", "cls", "same"})
+	return err
 }
 
 const redownload = "run gleann-plugin-docs models download --indra to fetch the 1.2.0 files"
@@ -138,6 +187,7 @@ func (m *Model) Close() {
 	if m == nil {
 		return
 	}
+	m.rem.close()
 	for _, s := range []*ort.DynamicAdvancedSession{m.det, m.rec, m.order} {
 		if s != nil {
 			s.Destroy()

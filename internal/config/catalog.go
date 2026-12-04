@@ -23,6 +23,7 @@ func modelSets() []modelSet {
 	// files of the stages that run on this machine.
 	c := Load()
 	remote := c.RemoteStages()
+	remoteIndra := c.RemoteIndraStages()
 	sel, _ := docparser.ProfileByName(c.Profile)
 	layoutSet := func(p docparser.OCRProfile) []docparser.ModelSpec {
 		if len(remote) > 0 && p.Name == sel.Name {
@@ -38,7 +39,7 @@ func modelSets() []modelSet {
 		{"granite-vlm", "Granite-Docling VLM", "Vision model", "for the Granite VLM setting",
 			docparser.VLMModelDir, docparser.VLMModels()},
 		{"indra", "Indra OCR", "Page parser", "for the indra engine",
-			indra.ModelDir, indra.Models()},
+			indra.ModelDir, indra.ModelsFor(remoteIndra)},
 	}
 }
 

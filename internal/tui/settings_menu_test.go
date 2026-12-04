@@ -96,3 +96,19 @@ func TestSettingsMenuNeverEchoesTheKeyAndSaysWhenItIsDropped(t *testing.T) {
 		t.Errorf("notice = %q", m.notice)
 	}
 }
+
+func TestSettingsMenuShowsTheIndraInferenceKeys(t *testing.T) {
+	m := settingsOn(t, &config.Config{Completed: true, InferURL: "https://a.example"}, "infer_url")
+	rows := map[string]bool{}
+	for _, k := range m.rows() {
+		rows[k] = true
+	}
+	for _, k := range []string{"infer_model_indra_det", "infer_model_indra_rec", "infer_model_indra_order", "infer_indra_classes", "infer_indra_order_lines"} {
+		if !rows[k] {
+			t.Errorf("the settings menu has no row for %s", k)
+		}
+	}
+	if v := m.View(); !strings.Contains(v, "Indra character set") || !strings.Contains(v, "Indra reading-order model name") {
+		t.Error("view lacks the Indra inference settings")
+	}
+}

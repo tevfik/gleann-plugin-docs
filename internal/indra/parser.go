@@ -9,6 +9,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/tevfik/gleann-plugin-docs/internal/docparser"
 )
 
 const (
@@ -33,7 +35,20 @@ type Parser struct {
 
 // NewParser opens the model directory.
 func NewParser(dir string, threads int) (*Parser, error) {
-	m, err := Open(dir, threads)
+	return NewParserWith(dir, threads, Options{})
+}
+
+// Remote returns the stages that run on an inference server, or nil when every stage is local.
+func (p *Parser) Remote() *docparser.Remote {
+	if p == nil || p.m.rem == nil {
+		return nil
+	}
+	return p.m.rem.r
+}
+
+// NewParserWith is NewParser with options (stages on an inference server).
+func NewParserWith(dir string, threads int, opt Options) (*Parser, error) {
+	m, err := OpenWith(dir, threads, opt)
 	if err != nil {
 		return nil, err
 	}
@@ -52,7 +67,8 @@ type page struct {
 	w, h   int     // size of the page (the turned one is the same size)
 }
 
-func (p *Parser) read(img image.Image) (*page, error) {
+func (p *Parser) read(ctx context.Context, img image.Image) (*page, error) {
+	p.m.ctx = ctx // the caller holds p.mu: one page at a time
 	t0 := time.Now()
 	g := FromImage(img)
 	skew := 0.0
@@ -116,7 +132,7 @@ func (p *Parser) ParsePage(ctx context.Context, img image.Image) (string, error)
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
-	pg, err := p.read(img)
+	pg, err := p.read(ctx, img)
 	if err != nil {
 		return "", err
 	}
@@ -137,10 +153,10 @@ func (p *Parser) ParsePage(ctx context.Context, img image.Image) (string, error)
 }
 
 // TableBoxes returns the table regions of the page in image pixels.
-func (p *Parser) TableBoxes(_ context.Context, img image.Image) ([]image.Rectangle, error) {
+func (p *Parser) TableBoxes(ctx context.Context, img image.Image) ([]image.Rectangle, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	pg, err := p.read(img)
+	pg, err := p.read(ctx, img)
 	if err != nil {
 		return nil, err
 	}

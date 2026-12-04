@@ -2,6 +2,7 @@ package docparser
 
 import (
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -15,16 +16,26 @@ import (
 // exports (children would inherit it): the engine reads InferTokenEnv once at
 // start-up and removes it from the environment.
 const (
-	InferURLEnv          = "GLEANN_DOCS_INFER_URL"
-	InferStagesEnv       = "GLEANN_DOCS_INFER_STAGES"
-	InferTokenEnv        = "GLEANN_DOCS_INFER_TOKEN"
-	InferTokenFileEnv    = "GLEANN_DOCS_INFER_TOKEN_FILE"
-	InferAuthHeaderEnv   = "GLEANN_DOCS_INFER_AUTH_HEADER"
-	InferAllowPlainEnv   = "GLEANN_DOCS_INFER_ALLOW_PLAINTEXT"
-	InferModelLayoutEnv  = "GLEANN_DOCS_INFER_MODEL_LAYOUT"
-	InferModelDetEnv     = "GLEANN_DOCS_INFER_MODEL_DET"
-	InferModelRecEnv     = "GLEANN_DOCS_INFER_MODEL_REC"
-	InferTimeoutEnv      = "GLEANN_DOCS_INFER_TIMEOUT"
+	InferURLEnv         = "GLEANN_DOCS_INFER_URL"
+	InferStagesEnv      = "GLEANN_DOCS_INFER_STAGES"
+	InferTokenEnv       = "GLEANN_DOCS_INFER_TOKEN"
+	InferTokenFileEnv   = "GLEANN_DOCS_INFER_TOKEN_FILE"
+	InferAuthHeaderEnv  = "GLEANN_DOCS_INFER_AUTH_HEADER"
+	InferAllowPlainEnv  = "GLEANN_DOCS_INFER_ALLOW_PLAINTEXT"
+	InferModelLayoutEnv = "GLEANN_DOCS_INFER_MODEL_LAYOUT"
+	InferModelDetEnv    = "GLEANN_DOCS_INFER_MODEL_DET"
+	InferModelRecEnv    = "GLEANN_DOCS_INFER_MODEL_REC"
+	InferTimeoutEnv     = "GLEANN_DOCS_INFER_TIMEOUT"
+
+	// The Indra engine's stages: model names, the recogniser's character
+	// subset and the most lines one reading-order request carries.
+	InferModelIndraDetEnv   = "GLEANN_DOCS_INFER_MODEL_INDRA_DET"
+	InferModelIndraRecEnv   = "GLEANN_DOCS_INFER_MODEL_INDRA_REC"
+	InferModelIndraOrderEnv = "GLEANN_DOCS_INFER_MODEL_INDRA_ORDER"
+	InferIndraClassesEnv    = "GLEANN_DOCS_INFER_INDRA_CLASSES"
+	InferIndraOrderLinesEnv = "GLEANN_DOCS_INFER_INDRA_ORDER_LINES"
+	DefaultIndraOrderLines  = 256
+
 	InferMaxInflightEnv  = "GLEANN_DOCS_INFER_MAX_INFLIGHT"
 	InferMaxResponseEnv  = "GLEANN_DOCS_INFER_MAX_RESPONSE_MB"
 	DefaultInferStages   = "det,rec,layout"
@@ -44,12 +55,15 @@ func ModelStem(stage string, p OCRProfile) string {
 		file = p.Det.File
 	case StageRec:
 		file = p.Rec.File
+	case StageIndraDet, StageIndraRec, StageIndraOrder:
+		return stage // the local files are det/rec/order.onnx: too generic a name for a server
 	}
 	return strings.TrimSuffix(file, ".onnx")
 }
 
-// ParseStages parses a comma list of stage names ("" = the default, all three)
-// and returns them in probing order without duplicates.
+// ParseStages parses a comma list of stage names ("" = the default, the three
+// PP-OCR stages) and returns them in probing order without duplicates. The
+// Indra stages (indra_det, indra_rec, indra_order) are never in the default.
 func ParseStages(s string) ([]string, error) {
 	if strings.TrimSpace(s) == "" {
 		s = DefaultInferStages
@@ -60,25 +74,35 @@ func ParseStages(s string) ([]string, error) {
 		if f == "" {
 			continue
 		}
-		known := false
-		for _, st := range Stages {
-			known = known || st == f
-		}
-		if !known {
-			return nil, fmt.Errorf("unknown stage %q (use layout, det, rec)", f)
+		if !slices.Contains(Stages, f) && !slices.Contains(IndraStages, f) {
+			return nil, fmt.Errorf("unknown stage %q (use %s)", f, stageUse)
 		}
 		want[f] = true
 	}
 	var out []string
-	for _, st := range Stages {
+	for _, st := range append(slices.Clone(Stages), IndraStages...) {
 		if want[st] {
 			out = append(out, st)
 		}
 	}
 	if len(out) == 0 {
-		return nil, fmt.Errorf("no stage named (use layout, det, rec)")
+		return nil, fmt.Errorf("no stage named (use %s)", stageUse)
 	}
 	return out, nil
+}
+
+const stageUse = "layout, det, rec, indra_det, indra_rec, indra_order"
+
+// SplitStages separates a parsed stage list into the PP-OCR stages and the Indra stages.
+func SplitStages(stages []string) (pp, indra []string) {
+	for _, s := range stages {
+		if slices.Contains(IndraStages, s) {
+			indra = append(indra, s)
+		} else {
+			pp = append(pp, s)
+		}
+	}
+	return pp, indra
 }
 
 // InferSettings are the parsed remote inference settings.
@@ -92,6 +116,13 @@ type InferSettings struct {
 	Timeout        time.Duration
 	MaxInflight    int
 	MaxResponseMB  int
+
+	// IndraClasses selects the recogniser's character set: "" or "auto" (by the
+	// class count the server declares), "full" or "tr-en". IndraOrderLines is
+	// the most lines one reading-order request carries (bigger pages are
+	// ordered by the local model).
+	IndraClasses    string
+	IndraOrderLines int
 }
 
 // InferSettingsFromEnv reads the settings through lookup (os.Getenv). It
@@ -111,7 +142,8 @@ func InferSettingsFromEnv(lookup func(string) string) (*InferSettings, error) {
 	if s.Stages, err = ParseStages(lookup(InferStagesEnv)); err != nil {
 		return nil, fmt.Errorf("%s: %w", InferStagesEnv, err)
 	}
-	for stage, env := range map[string]string{StageLayout: InferModelLayoutEnv, StageDet: InferModelDetEnv, StageRec: InferModelRecEnv} {
+	for stage, env := range map[string]string{StageLayout: InferModelLayoutEnv, StageDet: InferModelDetEnv, StageRec: InferModelRecEnv,
+		StageIndraDet: InferModelIndraDetEnv, StageIndraRec: InferModelIndraRecEnv, StageIndraOrder: InferModelIndraOrderEnv} {
 		if v := strings.TrimSpace(lookup(env)); v != "" {
 			if _, err := oip.ParseModelRef(v); err != nil {
 				return nil, fmt.Errorf("%s: %w", env, err)
@@ -141,14 +173,46 @@ func InferSettingsFromEnv(lookup func(string) string) (*InferSettings, error) {
 	if s.MaxResponseMB, err = num(InferMaxResponseEnv, DefaultInferMaxMB, 1, 4096); err != nil {
 		return nil, err
 	}
+	if s.IndraOrderLines, err = num(InferIndraOrderLinesEnv, DefaultIndraOrderLines, 2, 100000); err != nil {
+		return nil, err
+	}
+	switch v := strings.ToLower(strings.TrimSpace(lookup(InferIndraClassesEnv))); v {
+	case "", "auto":
+		s.IndraClasses = "auto"
+	case "full", "tr-en":
+		s.IndraClasses = v
+	default:
+		return nil, fmt.Errorf("%s: want auto, full or tr-en", InferIndraClassesEnv)
+	}
 	return s, nil
 }
 
-// NewRemote builds the remote stage set for profile. A remote recogniser is
-// refused for a profile whose character list lives inside the model.
+// ModelName is the model name of a stage on the server: the setting, else the default.
+func (s *InferSettings) ModelName(stage string, p OCRProfile) string {
+	if n := s.Models[stage]; n != "" {
+		return n
+	}
+	return ModelStem(stage, p)
+}
+
+// Client builds the connection to the server from the settings.
+func (s *InferSettings) Client() (*oip.Client, error) {
+	return oip.New(oip.Options{
+		BaseURL: s.URL, Token: s.Token, AuthHeader: s.AuthHeader, AllowPlaintext: s.AllowPlaintext,
+		Timeout: s.Timeout, MaxInflight: s.MaxInflight, MaxResponseBytes: int64(s.MaxResponseMB) << 20,
+	})
+}
+
+// NewRemote builds the remote stage set of the PP-OCR parser for profile. A
+// remote recogniser is refused for a profile whose character list lives inside
+// the model. It returns nil, nil when no PP-OCR stage is listed (only Indra stages).
 func (s *InferSettings) NewRemote(profile OCRProfile) (*Remote, error) {
 	cfg := RemoteConfig{}
-	for _, st := range s.Stages {
+	pp, _ := SplitStages(s.Stages)
+	if len(pp) == 0 {
+		return nil, nil
+	}
+	for _, st := range pp {
 		name := s.Models[st]
 		if name == "" {
 			name = ModelStem(st, profile)
@@ -165,10 +229,7 @@ func (s *InferSettings) NewRemote(profile OCRProfile) (*Remote, error) {
 			cfg.Rec = name
 		}
 	}
-	c, err := oip.New(oip.Options{
-		BaseURL: s.URL, Token: s.Token, AuthHeader: s.AuthHeader, AllowPlaintext: s.AllowPlaintext,
-		Timeout: s.Timeout, MaxInflight: s.MaxInflight, MaxResponseBytes: int64(s.MaxResponseMB) << 20,
-	})
+	c, err := s.Client()
 	if err != nil {
 		return nil, err
 	}
@@ -234,5 +295,21 @@ func RemoteStagesFromEnv(lookup func(string) string) []string {
 	if err != nil {
 		return nil
 	}
-	return stages
+	pp, _ := SplitStages(stages)
+	return pp
+}
+
+// IndraStagesFromEnv names the Indra stages that run on a remote server
+// according to the settings read through lookup; nil when no address is set,
+// the list is invalid or names none.
+func IndraStagesFromEnv(lookup func(string) string) []string {
+	if strings.TrimSpace(lookup(InferURLEnv)) == "" {
+		return nil
+	}
+	stages, err := ParseStages(lookup(InferStagesEnv))
+	if err != nil {
+		return nil
+	}
+	_, ind := SplitStages(stages)
+	return ind
 }

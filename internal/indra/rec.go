@@ -5,6 +5,8 @@ import (
 	"math"
 
 	ort "github.com/yalue/onnxruntime_go"
+
+	"github.com/tevfik/gleann-plugin-docs/internal/docparser"
 )
 
 const (
@@ -42,6 +44,12 @@ func (m *Model) Recognize(g *Gray, boxes []Box) ([]Line, error) {
 		lines[i].Box = b
 		crops[i], widths[i], height = cropLine(g, b, m.window, isDarkLine(g, b))
 		_, _, _, _, single[i], _ = cropGeometry(b, 1)
+	}
+	if m.rem.has(docparser.StageIndraRec) {
+		if err := m.recognizeRemote(lines, crops, widths, single, height); err != nil {
+			return nil, err
+		}
+		return lines, nil
 	}
 	for _, idx := range widthBatches(single, recBatch, recMaxRatio, recMinWidth, recMaxArea) {
 		wm := 0
@@ -95,25 +103,30 @@ func (m *Model) Recognize(g *Gray, boxes []Box) ([]Line, error) {
 		for k, j := range idx {
 			n := min(int(lens.GetData()[k]), steps)
 			kept, at, c := ctcDecode(lg.GetData()[k*steps*nc:(k*steps+n)*nc], nc)
-			lines[j].Conf = c
-			if c >= minConf {
-				lines[j].Text = m.decode(kept)
-				// Page x of each peak: the crop starts at floor(x0 - padX*h) and was
-				// resized from its integer width to widths[j].
-				b := boxes[j]
-				h := math.Max(1, b.Y1-b.Y0)
-				ix0 := math.Floor(b.X0 - padX*h)
-				f := (math.Ceil(b.X1+padX*h) - ix0) / float64(single[j])
-				for i, id := range kept {
-					lines[j].Toks = append(lines[j].Toks, Tok{id, ix0 + (float64(at[i])+0.5)*stride*f})
-				}
-			}
+			m.fillLine(&lines[j], boxes[j], single[j], kept, at, c, stride)
 		}
 		for _, o := range outs {
 			o.Destroy()
 		}
 	}
 	return lines, nil
+}
+
+// fillLine sets a line's confidence and, when it reads well enough, its text and the page x of each peak. The crop
+// starts at floor(x0 - padX*h) and was resized from its integer width single to the width given to the recogniser;
+// stride is crop pixels per step.
+func (m *Model) fillLine(l *Line, b Box, single int, kept []int64, at []int, c, stride float64) {
+	l.Conf = c
+	if c < minConf {
+		return
+	}
+	l.Text = m.decode(kept)
+	h := math.Max(1, b.Y1-b.Y0)
+	ix0 := math.Floor(b.X0 - padX*h)
+	f := (math.Ceil(b.X1+padX*h) - ix0) / float64(single)
+	for i, id := range kept {
+		l.Toks = append(l.Toks, Tok{id, ix0 + (float64(at[i])+0.5)*stride*f})
+	}
 }
 
 // ctcDecode reads one line's logits (steps x nc, row-major, class 0 = blank) greedily: the best class per step,

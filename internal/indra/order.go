@@ -148,9 +148,23 @@ func (m *Model) ReadingOrder(g *Gray, lines []Line) (*Layout, error) {
 		return &Layout{N: n, Order: make([]int, n)}, nil
 	}
 	feats := lineFeatures(lines, float64(pw), float64(ph))
-	ft, err := ort.NewTensor(ort.NewShape(1, int64(n), nFeats), feats)
+	a, cls, same, err := m.orderLogits(g, lines, feats)
 	if err != nil {
 		return nil, err
+	}
+	boxes := make([][4]float64, n)
+	for i, l := range lines {
+		boxes[i] = [4]float64{l.Box.X0, l.Box.Y0, l.Box.X1, l.Box.Y1}
+	}
+	return &Layout{N: n, Order: decodeBlocksOrder(a, same, cls, boxes), Cls: slices.Clone(cls), Same: slices.Clone(same)}, nil
+}
+
+// orderORT runs the local order model on n lines (their features and the page they are on).
+func (m *Model) orderORT(g *Gray, lines []Line, feats []float32) (a, cls, same []float32, err error) {
+	n := len(lines)
+	ft, err := ort.NewTensor(ort.NewShape(1, int64(n), nFeats), feats)
+	if err != nil {
+		return nil, nil, nil, err
 	}
 	defer ft.Destroy()
 	mask := make([]bool, n)
@@ -159,12 +173,12 @@ func (m *Model) ReadingOrder(g *Gray, lines []Line) (*Layout, error) {
 	}
 	mt, err := ort.NewTensor(ort.NewShape(1, int64(n)), mask)
 	if err != nil {
-		return nil, err
+		return nil, nil, nil, err
 	}
 	defer mt.Destroy()
 	tt, err := ort.NewTensor(ort.NewShape(1, int64(n), 1, int64(m.thumbH), int64(m.thumbW)), lineThumbs(g, lines, m.thumbH, m.thumbW))
 	if err != nil {
-		return nil, err
+		return nil, nil, nil, err
 	}
 	defer tt.Destroy()
 	ones := make([]float32, n) // every line has its thumbnail
@@ -173,12 +187,12 @@ func (m *Model) ReadingOrder(g *Gray, lines []Line) (*Layout, error) {
 	}
 	ht, err := ort.NewTensor(ort.NewShape(1, int64(n)), ones)
 	if err != nil {
-		return nil, err
+		return nil, nil, nil, err
 	}
 	defer ht.Destroy()
 	outs := []ort.Value{nil, nil, nil}
 	if err := m.order.Run([]ort.Value{ft, mt, tt, ht}, outs); err != nil {
-		return nil, fmt.Errorf("indra order: %w", err)
+		return nil, nil, nil, fmt.Errorf("indra order: %w", err)
 	}
 	defer func() {
 		for _, o := range outs {
@@ -192,23 +206,19 @@ func (m *Model) ReadingOrder(g *Gray, lines []Line) (*Layout, error) {
 		}
 		return t.GetData(), nil
 	}
-	a, err := get(0)
+	a, err = get(0)
 	if err != nil {
-		return nil, err
+		return nil, nil, nil, err
 	}
-	cls, err := get(1)
+	cls, err = get(1)
 	if err != nil {
-		return nil, err
+		return nil, nil, nil, err
 	}
-	same, err := get(2)
+	same, err = get(2)
 	if err != nil {
-		return nil, err
+		return nil, nil, nil, err
 	}
-	boxes := make([][4]float64, n)
-	for i, l := range lines {
-		boxes[i] = [4]float64{l.Box.X0, l.Box.Y0, l.Box.X1, l.Box.Y1}
-	}
-	return &Layout{N: n, Order: decodeBlocksOrder(a, same, cls, boxes), Cls: slices.Clone(cls), Same: slices.Clone(same)}, nil
+	return slices.Clone(a), slices.Clone(cls), slices.Clone(same), nil
 }
 
 // decodeOrder turns a pairwise logit matrix (a[i*n+j] > 0: i before j) into an
