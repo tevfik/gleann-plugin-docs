@@ -123,6 +123,9 @@ type InferSettings struct {
 	// ordered by the local model).
 	IndraClasses    string
 	IndraOrderLines int
+
+	// Fallback is what a stage does when the server is unavailable: FallbackLocal or FallbackError.
+	Fallback string
 }
 
 // InferSettingsFromEnv reads the settings through lookup (os.Getenv). It
@@ -161,6 +164,9 @@ func InferSettingsFromEnv(lookup func(string) string) (*InferSettings, error) {
 			return 0, fmt.Errorf("%s: want a whole number %d..%d", env, lo, hi)
 		}
 		return n, nil
+	}
+	if s.Fallback, err = ParseFallback(lookup(InferFallbackEnv)); err != nil {
+		return nil, fmt.Errorf("%s: %w", InferFallbackEnv, err)
 	}
 	secs, err := num(InferTimeoutEnv, DefaultInferTimeout, 1, 900)
 	if err != nil {
@@ -207,7 +213,7 @@ func (s *InferSettings) Client() (*oip.Client, error) {
 // remote recogniser is refused for a profile whose character list lives inside
 // the model. It returns nil, nil when no PP-OCR stage is listed (only Indra stages).
 func (s *InferSettings) NewRemote(profile OCRProfile) (*Remote, error) {
-	cfg := RemoteConfig{}
+	cfg := RemoteConfig{Fallback: s.Fallback}
 	pp, _ := SplitStages(s.Stages)
 	if len(pp) == 0 {
 		return nil, nil
