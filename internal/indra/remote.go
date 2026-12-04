@@ -93,7 +93,7 @@ func newRemoteIndra(m *Model, s *docparser.InferSettings, stages []string) (*rem
 		x.orderLines = docparser.DefaultIndraOrderLines
 	}
 	x.trKeep, x.trErr = subsetKeep(m.chars, trEnTokens)
-	cfg := docparser.RemoteConfig{Fallback: s.Fallback, Validators: map[string]docparser.StageValidator{
+	cfg := docparser.RemoteConfig{Fallback: s.Fallback, FallbackIdle: s.FallbackIdle, Validators: map[string]docparser.StageValidator{
 		docparser.StageIndraDet: x.validateDet, docparser.StageIndraRec: x.validateRec, docparser.StageIndraOrder: x.validateOrder,
 	}}
 	for _, st := range stages {
@@ -654,7 +654,11 @@ func (m *Model) ensureLocalOrder() error {
 	if err := m.localPreflight("order"); err != nil {
 		return err
 	}
-	return m.openOrder()
+	if err := m.openOrder(); err != nil {
+		return err
+	}
+	m.fbOpened[2] = true
+	return nil
 }
 
 // ensureLocalDet opens the local detector for an outage of the remote one.
@@ -667,7 +671,11 @@ func (m *Model) ensureLocalDet() error {
 	if err := m.localPreflight("det"); err != nil {
 		return err
 	}
-	return m.openDet()
+	if err := m.openDet(); err != nil {
+		return err
+	}
+	m.fbOpened[0] = true
+	return nil
 }
 
 // ensureLocalRec opens the local recogniser for an outage of the remote one.
@@ -680,7 +688,11 @@ func (m *Model) ensureLocalRec() error {
 	if err := m.localPreflight("rec"); err != nil {
 		return err
 	}
-	return m.openRec()
+	if err := m.openRec(); err != nil {
+		return err
+	}
+	m.fbOpened[1] = true
+	return nil
 }
 
 // localPreflight checks that the local model file of a stage and ONNX Runtime are installed, so that the error of
@@ -693,4 +705,31 @@ func (m *Model) localPreflight(name string) error {
 		}
 	}
 	return docparser.FallbackMissingError(m.dir, specs, true, "gleann-plugin-docs models download --indra")
+}
+
+// closeFallback closes the local sessions that an outage opened (not those of stages that always run locally). The
+// caller holds the parser's lock: no page is running on them.
+func (m *Model) closeFallback() {
+	m.localMu.Lock()
+	defer m.localMu.Unlock()
+	if m.fbOpened[0] && m.det != nil {
+		m.det.Destroy()
+		m.det = nil
+	}
+	if m.fbOpened[1] && m.rec != nil {
+		m.rec.Destroy()
+		m.rec = nil
+	}
+	if m.fbOpened[2] && m.order != nil {
+		m.order.Destroy()
+		m.order = nil
+	}
+	m.fbOpened = [3]bool{}
+}
+
+// fallbackLoaded reports whether an outage opened a local session that is still open.
+func (m *Model) fallbackLoaded() bool {
+	m.localMu.Lock()
+	defer m.localMu.Unlock()
+	return m.fbOpened[0] || m.fbOpened[1] || m.fbOpened[2]
 }

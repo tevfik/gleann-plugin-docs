@@ -287,6 +287,15 @@ to the Indra stages (`indra_det`, `indra_rec`, `indra_order`) alike, and to tabl
 `infer_fallback` is not among the settings that need the access token over HTTP: neither value sends a page anywhere
 it was not already going.
 
+A local fallback model stays loaded for `infer_fallback_idle` (`GLEANN_DOCS_INFER_FALLBACK_IDLE`, default `10m`, `0` =
+until the plugin stops) after its last page and is then unloaded; the next outage opens it again. A page that is
+running on it is never cut off: the unload waits for the page. While the server is down, the first call of a
+conversation probes it (once) and the rest of that conversation runs on the local models without probing again, so a
+server that drops packets costs one probe timeout (5 s) per conversation, not per page; the next conversation probes
+again, and the 30 s background probe closes the circuit when the server is back. A model that the server swaps for
+another while the plugin runs is noticed when a call fails: the metadata is probed again, and a mismatch is an outage
+of kind `model_mismatch` (local models in `local` mode, 503 in `error` mode) until a probe finds the model again.
+
 The local files are looked up where they always are: PP-OCR in `$GLEANN_DOCPARSER_MODELS`, else
 `~/.gleann/models/docparser` (or embedded in a build with `-tags embedmodels`), Indra in `$GLEANN_INDRA_MODELS`, else
 `~/.gleann/models/indra` (the vocabulary `meta.json` is needed anyway), and ONNX Runtime in `$GLEANN_ORT_LIB`, else next

@@ -41,11 +41,12 @@ type Model struct {
 	hasCommands     bool // the vocabulary holds LaTeX command tokens (\\Delta)
 	thumbH, thumbW  int  // the order model's line thumbnail size (rows, columns)
 
-	dir     string
-	threads int
-	rem     *remoteIndra // the stages that run on an inference server, nil when none does
-	ctx     context.Context
-	localMu sync.Mutex // guards the lazy opening of the local sessions of a remote stage (see ensureLocal*)
+	dir      string
+	threads  int
+	rem      *remoteIndra // the stages that run on an inference server, nil when none does
+	ctx      context.Context
+	localMu  sync.Mutex // guards the lazy opening of the local sessions of a remote stage (see ensureLocal*)
+	fbOpened [3]bool    // det, rec, order: the session was opened by an outage (closeFallback may close it)
 
 	// Test hooks that replace the ONNX sessions of the local stages (a page the server does not take, and the
 	// fallback in an outage).

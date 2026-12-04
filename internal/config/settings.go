@@ -179,6 +179,21 @@ func Settings() *settings.Registry[Config] {
 					}
 					return m, nil
 				}},
+			{Key: "infer_fallback_idle", Label: "Unload an idle local model after", Type: settings.Text, Group: "Remote inference",
+				Help: "How long a local fallback model stays loaded without a page, as a duration such as 30s or 10m. " +
+					"Empty = " + docparser.DefaultFallbackIdle.String() + "; 0 keeps it loaded until the plugin stops. The model is opened again by the next outage. " +
+					"Applies after a restart.",
+				Bind: func(c *Config) any { return &c.InferFallbackIdle },
+				Check: func(_ *Config, v any) (any, error) {
+					s := strings.TrimSpace(v.(string))
+					if _, err := docparser.ParseFallbackIdle(s); err != nil {
+						return nil, err
+					}
+					if s == docparser.DefaultFallbackIdle.String() {
+						return "", nil
+					}
+					return s, nil
+				}},
 			{Key: "infer_timeout", Label: "Inference timeout (s)", Type: settings.Number, Group: "Remote inference", Default: docparser.DefaultInferTimeout,
 				Help: "Seconds one model call may take, retries included.",
 				Min:  settings.F(1), Max: settings.F(900), Step: settings.F(5), Bind: func(c *Config) any { return &c.InferTimeout }},
