@@ -3,6 +3,7 @@ package indra
 import (
 	"context"
 	"errors"
+	"fmt"
 	"image"
 	"net/http"
 	"net/http/httptest"
@@ -141,5 +142,45 @@ func TestPageAfterCloseIsACleanError(t *testing.T) {
 	}
 	if _, err := p.TableBoxes(context.Background(), image.NewGray(image.Rect(0, 0, 64, 64))); !errors.Is(err, errParserClosed) {
 		t.Errorf("TableBoxes: %v", err)
+	}
+}
+
+// The recogniser is swapped for one with another class count and the same names while several lines of a page are
+// read at once: the first failing line starts the recheck and cancels its siblings, and the recheck must still finish
+// and find the swap, whichever call fails first. Local mode reads the page on the local models, error mode fails it
+// as a model mismatch outage; either way the circuit opens.
+func TestConcurrentRecSwapIsAMismatchOutage(t *testing.T) {
+	const other = 57
+	swapped := &oiptest.Model{
+		Inputs: []oip.TensorMeta{tmeta("xs", 1, 1, 96, -1)}, Outputs: []oip.TensorMeta{tmeta("logits", 1, -1, other)},
+		Infer: func(in map[string]oip.Tensor) ([]oip.Tensor, error) {
+			steps := (in["xs"].Shape[3] + 3) / 4
+			return []oip.Tensor{{Name: "logits", Shape: []int{1, steps, other}, Data: make([]float32, steps*other)}}, nil
+		}}
+	for _, inflight := range []int{1, 4} {
+		for _, mode := range []string{docparser.FallbackLocal, docparser.FallbackError} {
+			t.Run(fmt.Sprintf("%s-%d", mode, inflight), func(t *testing.T) {
+				g := newRig(t, rigOpts{fallback: mode, inflight: inflight})
+				localStages(t, g)
+				g.probe(t)
+				p := &Parser{m: g.m, NoDeskew: true}
+				want, err := p.ParsePage(context.Background(), levelPage())
+				if err != nil {
+					t.Fatal(err)
+				}
+				g.srv.SetModel("indra_rec", swapped)
+				got, err := p.ParsePage(docparser.WithConversation(context.Background()), levelPage())
+				if mode == docparser.FallbackError {
+					if !errors.Is(err, oip.ErrInferUnavailable) || oip.Kind(err) != "model mismatch" || got != "" {
+						t.Fatalf("got %q, %v; want a model mismatch outage", got, err)
+					}
+				} else if err != nil || got != want {
+					t.Fatalf("got %q, %v; want %q read on the local models", got, err, want)
+				}
+				if st := g.m.rem.r.Status(); st.Ready || st.Reason != "model mismatch" {
+					t.Fatalf("status = %+v, want not ready with the reason model mismatch", st)
+				}
+			})
+		}
 	}
 }

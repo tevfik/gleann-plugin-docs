@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log"
 	"net"
 	"net/http"
@@ -497,5 +498,67 @@ func TestFirstConversionAfterRecoveryRunsEveryStageRemotely(t *testing.T) {
 		if n := strings.Count(logs.String(), "remote "+label+" is back"); n != 1 {
 			t.Errorf("%s is back: %d lines, want 1:\n%s", label, n, logs)
 		}
+	}
+}
+
+// An overloaded server answers the readiness checks and refuses every /infer call: a passed probe closes the circuit
+// but every page still runs locally, and /health says so per stage until a call of that stage succeeds remotely.
+func TestHealthFollowsWhatTheStagesDidNotTheCircuit(t *testing.T) {
+	models := realPPOCR(t)
+	srv := oiptest.New(t, oiptest.Models())
+	var busy atomic.Bool
+	busy.Store(true)
+	srv.Intercept = func(w http.ResponseWriter, r *http.Request) bool {
+		if busy.Load() && r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/infer") {
+			http.Error(w, "busy", http.StatusServiceUnavailable)
+			return true
+		}
+		return false
+	}
+	eng := ppocrEngine(t, srv.URL, "local", models)
+	states := func(st map[string]any) (map[string]string, string) {
+		out := map[string]string{}
+		for k, v := range st["stage_state"].(map[string]any) {
+			s, _ := v.(map[string]any)
+			out[k] = fmt.Sprint(s["state"], "/", s["kind"])
+		}
+		return out, fmt.Sprint(st["status"])
+	}
+
+	got, _, err := eng.Convert(context.Background(), fixtureAbs(t))
+	if err != nil || !strings.Contains(got, "Quarterly Inventory Report") {
+		t.Fatalf("on the local models: %q, %v", got, err)
+	}
+	// The background prober, or the next page's gate, finds the readiness checks passing and closes the circuit.
+	if err := eng.remote().Probe(context.Background()); err != nil {
+		t.Fatalf("the readiness probe of an overloaded server: %v", err)
+	}
+	if ss := eng.remote().Status(); !ss.Ready {
+		t.Fatalf("circuit still open: %+v", ss)
+	}
+	st := eng.InferenceStatus()
+	per, status := states(st)
+	if status != "degraded" || len(per) == 0 {
+		t.Fatalf("health after a conversion on the local models: %v", st)
+	}
+	for stage, s := range per {
+		if !strings.HasPrefix(s, "fallback/") {
+			t.Errorf("stage %s reads %q, want fallback with a kind: %v", stage, s, st)
+		}
+	}
+
+	busy.Store(false)
+	if _, _, err := eng.Convert(context.Background(), fixtureAbs(t)); err != nil {
+		t.Fatal(err)
+	}
+	st = eng.InferenceStatus()
+	per, status = states(st)
+	for stage, s := range per {
+		if !strings.HasPrefix(s, "remote/") {
+			t.Errorf("stage %s reads %q after a call went through: %v", stage, s, st)
+		}
+	}
+	if status != "ok" || st["remote"] != "ready" {
+		t.Errorf("health after recovery: %v", st)
 	}
 }
