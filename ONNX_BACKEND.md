@@ -84,6 +84,21 @@ model packed into one input row per line. The local order model stays the fallba
 so `order.onnx` is kept in the Indra model list. `TestEndToEndSubsetAndFullVocabulary` and the order tests in
 `internal/indra/remote_test.go` run the whole engine against a fake server, with the order of the result asserted.
 
+**Outage and the local fallback** (`infer_fallback`, README "When the server is unavailable"). A call that fails with
+`oip.ErrInferUnavailable` (down, unreachable, not ready, key refused, model gone or mismatching, after the client's
+retries) is the only trigger; `oip.ErrBadResponse` and a `StatusError` of one call keep their per-item handling. In the
+PP-OCR parser the three runner interfaces (`runner.go`) are wrapped in `fbLayout`, `fbDet` and `fbRec` (`fallback.go`):
+on an outage the wrapper opens the local ONNX runner once (never downloading: `loadModel` and `initORT` only read), after
+`FallbackMissingError` has checked the file and ONNX Runtime so that the 503 names the missing file. In `internal/indra`
+the same switch sits in `detectAt`, `Recognize` (the whole page is re-read locally) and `orderLogits`; `ensureLocalDet`,
+`ensureLocalRec` and `ensureLocalOrder` open the sessions on demand, and a failed open is not remembered. The per
+conversion log line is kept in a `FallbackNotes` value that `Convert` puts in the context. `Remote.Fallback()` of a
+remote built without a mode is `error` (the behaviour before the setting); the settings layer defaults to `local`. The
+tests use the real PP-OCR models and ONNX Runtime where installed (`GLEANN_DOCPARSER_MODELS`; they skip otherwise), stand-in
+local stages built from the fake models for Indra (`localStages` in `internal/indra/fallback_test.go`), and
+`TestOutageFallbackMatchesAllLocalRealModels`, which needs the 1.2.0 Indra models in `GLEANN_INDRA_MODELS` and skips
+without them.
+
 ## Tesseract engine (optional)
 
 Select `engine: "tesseract"` (or `GLEANN_DOCLING_ONNX_ENGINE=tesseract`) to read scanned documents with the
