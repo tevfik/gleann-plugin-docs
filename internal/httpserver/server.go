@@ -545,8 +545,11 @@ func isExtensionSupported(ext string) bool {
 }
 
 // writeConvertError maps a conversion failure to a status code: a client that
-// went away gets no body, corrupt input 422, a missing backend 503, an input
-// over a limit 413, a deadline 504; anything else stays 500.
+// went away gets no body, a document that cannot be read (corrupt, or a page
+// that no reader could read) 422, a missing or unavailable backend 503, an
+// input over a limit 413, a deadline 504; a failure of this service (a VLM that
+// cannot load, a full disk, a crashed child, a local model error) and anything
+// else untyped is 500.
 func (s *Server) writeConvertError(w http.ResponseWriter, ln *lane, err error) {
 	msg := fmt.Sprintf("conversion failed: %v", err)
 	switch {
@@ -560,6 +563,8 @@ func (s *Server) writeConvertError(w http.ResponseWriter, ln *lane, err error) {
 		writeError(w, http.StatusRequestEntityTooLarge, msg)
 	case errors.Is(err, engine.ErrCorruptInput), errors.Is(err, engine.ErrPageUnreadable):
 		writeError(w, http.StatusUnprocessableEntity, msg)
+	case errors.Is(err, engine.ErrInternal):
+		writeError(w, http.StatusInternalServerError, msg)
 	case errors.Is(err, engine.ErrBackendUnavailable):
 		if errors.Is(err, oip.ErrInferUnavailable) {
 			// The remote server is probed again after 5 s at the earliest: a

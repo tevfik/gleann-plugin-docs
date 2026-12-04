@@ -14,8 +14,9 @@ import (
 )
 
 // Typed conversion failures. The HTTP layer maps them to status codes:
-// ErrCorruptInput and ErrPageUnreadable to 422, ErrBackendUnavailable to 503,
-// ErrTooLarge to 413.
+// ErrCorruptInput and ErrPageUnreadable to 422 (this document cannot be read),
+// ErrBackendUnavailable to 503, ErrInternal to 500 (a failure of this service,
+// not of the document), ErrTooLarge to 413.
 var (
 	// ErrCorruptInput marks a file that is damaged or is not what its
 	// extension says.
@@ -28,6 +29,10 @@ var (
 	// over what a stage takes, a failed render). The conversion fails: a
 	// document without that page would be indexed as if it had none.
 	ErrPageUnreadable = errors.New("a page could not be read")
+	// ErrInternal marks a failure of this service while it read a page: a VLM
+	// that cannot load, a full disk, a crashed child process, a local model
+	// that fails to run. The document is not at fault.
+	ErrInternal = errors.New("internal error")
 	// ErrTooLarge marks an input that exceeds a size, pixel or entry limit.
 	ErrTooLarge = errors.New("input exceeds a size limit")
 	// ErrImageTooLarge is an ErrTooLarge for an image over the pixel budget.
@@ -44,7 +49,7 @@ func classifyError(err error) error {
 	switch {
 	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded),
 		errors.Is(err, ErrCorruptInput), errors.Is(err, ErrBackendUnavailable), errors.Is(err, ErrTooLarge),
-		errors.Is(err, ErrPageUnreadable):
+		errors.Is(err, ErrPageUnreadable), errors.Is(err, ErrInternal):
 		return err
 	case errors.Is(err, tesseract.ErrOutputTooLarge):
 		return fmt.Errorf("%w: %w", ErrTooLarge, err)

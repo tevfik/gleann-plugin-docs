@@ -155,7 +155,7 @@ The class is decided from the file extension and the server's OCR/VLM configurat
 
 Worst-case resources per instance: each upload is written once, straight into the plugin's per-user temp directory (never into the system temp directory), so disk is up to (`MAX_HEAVY + HEAVY_QUEUE + MAX_LIGHT + LIGHT_QUEUE`) x 256 MB. At the defaults on a 16-core host that is (2 + 8 + 8 + 8) x 256 MB = 26 x 256 MB = 6.5 GiB. RAM is only the running conversions: up to (`MAX_HEAVY + MAX_LIGHT`) x (per-conversion caps: 64 MiB Markdown budget plus the builder's copies and the zip data being read, up to 1 GiB of zip data; see the limits above), 10 conversions at the defaults on a 16-core host. Heavy conversions also hold page images and, with the VLM, model state, so lower `GLEANN_DOCS_MAX_HEAVY` first, and `GLEANN_DOCS_MAX_LIGHT` on small machines.
 
-`/convert` answers 413 for an input over a limit, 422 for a damaged file (a truncated or garbage PDF, an encrypted PDF, a bad zip; or a missing `file` field), 503 when the format needs a backend this install lacks (scanned PDF without OCR, `.odt` without `anydoc`, `.doc` without LibreOffice), 504 when the request deadline passes, 400 for an unsupported extension.
+`/convert` answers 413 for an input over a limit, 422 for a document that cannot be read (a truncated or garbage PDF, an encrypted PDF, a bad zip; a page or picture the inference stage refuses or answers badly; or a missing `file` field), 500 for a failure of the service itself (a VLM that cannot load, a full disk, a crashed `pdftoppm`, a local model that fails to run), 503 for an unavailable or failing inference server and when the format needs a backend this install lacks (scanned PDF without OCR, `.odt` without `anydoc`, `.doc` without LibreOffice), 504 when the request deadline passes, 400 for an unsupported extension.
 
 A conversion that is cancelled (the client disconnected, or the plugin is shutting down) answers 503 (with `Retry-After`) and an empty body, also when the cancelled child process (pdftotext, pdftoppm, LibreOffice, anydoc) reports a failure; it is never 422 or 500. A timeout answers 504. An image whose decoder panics is 422; an image over the pixel budget is 413.
 
@@ -268,8 +268,10 @@ conversions. It is visible in `/health` (below) and in the `[infer]` log lines; 
 machine's CPU and memory, and the local sessions are closed again after `infer_fallback_idle` (default 10 minutes) without a page.
 
 A scanned page, or a picture in an Office file, that a stage failed to read ends the conversion: an outage, or a local
-model that opened and failed to run, is a 503; anything else (a malformed answer, an Indra page over the order limit
-with no local order model, a failed render or VLM read) is a 422 that names the page. A document is never returned
+model that opened and failed to run, is a 503, and so is a 5xx of the inference server; a failure that belongs to the document (a malformed answer, a stage
+that answers 4xx for the input, an Indra page over the order limit with no local order model, a PDF that cannot be
+rendered, a picture that does not decode) is a 422 that names the page; a failure of this service (a VLM that cannot
+load, a full disk, a crashed `pdftoppm`, a local model that fails to run) is a 500. A document is never returned
 with such a page missing. A page with a usable text layer keeps its text when only table detection fails.
 
 **/health when the remote path is not in use.** The `inference` object has `status` (`ok` or `degraded`), `remote`
