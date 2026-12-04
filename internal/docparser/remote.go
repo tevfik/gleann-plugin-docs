@@ -93,7 +93,8 @@ type Remote struct {
 	pm chan struct{} // one probe at a time (a token held while probing)
 
 	nmu        sync.Mutex
-	stageKinds map[string]string // stage -> kind of the outage it runs locally for, "" while remote (see NoteStage)
+	rechecked  map[string]time.Time // stage -> when a recheck last found the model fine
+	stageKinds map[string]string    // stage -> kind of the outage it runs locally for, "" while remote (see NoteStage)
 
 	mu         sync.Mutex
 	ready      bool
@@ -292,7 +293,6 @@ func (r *Remote) probeSince(ctx context.Context, since time.Time) error {
 		}
 	}
 	r.mu.Lock()
-	wasDown := !r.ready
 	r.probed = true
 	r.checked = r.now()
 	if err != nil {
@@ -301,9 +301,6 @@ func (r *Remote) probeSince(ctx context.Context, since time.Time) error {
 		r.ready, r.kind, r.detail, r.names = true, "", "", names
 	}
 	r.mu.Unlock()
-	if err == nil && wasDown {
-		r.stagesBack()
-	}
 	if r.onProbe != nil {
 		r.onProbe(err)
 	}
@@ -371,7 +368,8 @@ func (r *Remote) gate(ctx context.Context) error {
 	}
 	conv := convOf(ctx)
 	if conv == nil || !conv.down.Load() {
-		if !probed || conv != nil || r.now().Sub(last) >= minReprobe {
+		first := conv != nil && conv.probed.CompareAndSwap(false, true)
+		if !probed || first || r.now().Sub(last) >= minReprobe {
 			if !probed {
 				last = time.Unix(0, 1) // any finished probe is newer
 			}
@@ -431,13 +429,9 @@ func (r *Remote) Infer(ctx context.Context, stage string, in func(StageNames) []
 	res, err := r.client.Infer(ctx, r.refs[stage], in(names), outputs(names))
 	if err != nil && errors.Is(err, oip.ErrInferUnavailable) {
 		r.markDown(err)
-	} else if err != nil && modelMayHaveChanged(err) {
-		// A malformed answer or a refusal of one call is the page's problem, unless the server now serves another
-		// model under the name (a rollout while the plugin runs): only the metadata tells. Probing again says; a
-		// mismatch or any other unusable state is an outage from now on (fallback, or 503 in error mode), and the
-		// next probe finds the model again when it is back.
-		if perr := r.probeSince(ctx, started); perr != nil && errors.Is(perr, oip.ErrInferUnavailable) {
-			return nil, perr
+	} else if err != nil {
+		if rerr := r.Recheck(ctx, stage, started, err); rerr != nil {
+			return nil, rerr
 		}
 	}
 	return res, err
@@ -627,6 +621,8 @@ type remoteLayout struct{ r *Remote }
 func (l *remoteLayout) Close() error { return nil } // the Parser closes the Remote
 
 func (l *remoteLayout) Run(ctx context.Context, chw []float32) (scores, regs [4][]float32, err error) {
+	started := l.r.now()
+	defer func() { err = l.r.recheckedErr(ctx, StageLayout, started, err) }()
 	res, err := l.r.infer(ctx, StageLayout,
 		func(string) []oip.Tensor {
 			return []oip.Tensor{{Name: "image", Shape: []int{1, 3, layoutInH, layoutInW}, Data: chw}}
@@ -659,7 +655,9 @@ type remoteDet struct{ r *Remote }
 
 func (d *remoteDet) Close() error { return nil }
 
-func (d *remoteDet) Run(ctx context.Context, data []float32, h, w int) ([]float32, int, int, error) {
+func (d *remoteDet) Run(ctx context.Context, data []float32, h, w int) (_ []float32, _, _ int, err error) {
+	started := d.r.now()
+	defer func() { err = d.r.recheckedErr(ctx, StageDet, started, err) }()
 	res, err := d.r.infer(ctx, StageDet,
 		func(in string) []oip.Tensor {
 			return []oip.Tensor{{Name: in, Shape: []int{1, 3, h, w}, Data: data}}
@@ -679,7 +677,9 @@ type remoteRec struct{ r *Remote }
 
 func (c *remoteRec) Close() error { return nil }
 
-func (c *remoteRec) Run(ctx context.Context, data []float32, n, w int) ([]float32, int, int, error) {
+func (c *remoteRec) Run(ctx context.Context, data []float32, n, w int) (_ []float32, _, _ int, err error) {
+	started := c.r.now()
+	defer func() { err = c.r.recheckedErr(ctx, StageRec, started, err) }()
 	c.r.mu.Lock()
 	classes := c.r.recClasses
 	c.r.mu.Unlock()
@@ -710,6 +710,54 @@ func CleanText(s string, n int) string { return clean(s, n) }
 
 // ShapeText formats a tensor shape for messages: [1,1,-1,-1].
 func ShapeText(s []int64) string { return shapeText(s) }
+
+// Recheck is for an error that is not an outage but could be the sign of a model that no longer is what the plugin
+// probed: a malformed answer (oip.ErrBadResponse, also one the caller found in the tensors: a shape or a class count
+// that does not match), or the server refusing the call (HTTP 4xx or 500). Such an error is the page's problem,
+// unless the server now serves another model under the name (a rollout while the plugin runs): only the metadata
+// tells. Recheck probes it again (since is when the failing call started; a probe that finished after that is
+// reused) and returns the outage error when the probe finds a mismatch or any other unusable state: from then on the
+// stage runs on the local model (infer_fallback=local) or fails with a 503, and the next probe finds the model again
+// when it is back. It returns nil when the probe is fine, and for any other error. A recheck that found nothing
+// wrong is not repeated for the same stage within 5 s, so a server that refuses long pages on purpose (the order
+// limit) or a model that answers badly now and then costs one probe per 5 s and not one per page.
+func (r *Remote) Recheck(ctx context.Context, stage string, since time.Time, err error) error {
+	if r == nil || err == nil || !modelMayHaveChanged(err) {
+		return nil
+	}
+	now := r.now()
+	r.nmu.Lock()
+	if last, ok := r.rechecked[stage]; ok && now.Sub(last) < minReprobe {
+		r.nmu.Unlock()
+		return nil
+	}
+	if r.rechecked == nil {
+		r.rechecked = map[string]time.Time{}
+	}
+	r.rechecked[stage] = now
+	r.nmu.Unlock()
+	if perr := r.probeSince(ctx, since); perr != nil && errors.Is(perr, oip.ErrInferUnavailable) {
+		return perr
+	}
+	return nil
+}
+
+// recheckedErr is err, or the outage error when Recheck finds that the model is not what the plugin probed. It is for the
+// callers' own checks of an answer (shape, class count), which return oip.ErrBadResponse after Infer succeeded.
+func (r *Remote) recheckedErr(ctx context.Context, stage string, since time.Time, err error) error {
+	if err == nil {
+		return nil
+	}
+	if rerr := r.Recheck(ctx, stage, since, err); rerr != nil {
+		return rerr
+	}
+	return err
+}
+
+// RecheckedErr is recheckedErr for the callers outside this package (the Indra stages).
+func (r *Remote) RecheckedErr(ctx context.Context, stage string, since time.Time, err error) error {
+	return r.recheckedErr(ctx, stage, since, err)
+}
 
 // modelMayHaveChanged reports whether a failed call could be the sign of a model that no longer is what the plugin
 // probed: a malformed answer, or the server refusing the call (HTTP 4xx or 500).

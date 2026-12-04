@@ -97,6 +97,7 @@ func TestParseFallback(t *testing.T) {
 		t.Errorf("default = %q, want local", s.Fallback)
 	}
 	// A bad value is not an error (it would switch the page parser off): it warns once and means local.
+	resetBadSettingWarnings()
 	logs := captureLog(t)
 	for i := 0; i < 2; i++ {
 		s, err := InferSettingsFromEnv(func(k string) string {
@@ -262,12 +263,12 @@ func onePerStage(t *testing.T, logs string) {
 }
 
 func TestFallbackIdleSetting(t *testing.T) {
-	for in, want := range map[string]time.Duration{"": DefaultFallbackIdle, "30s": 30 * time.Second, "2h": 2 * time.Hour, "0": -1} {
+	for in, want := range map[string]time.Duration{"": DefaultFallbackIdle, "30s": 30 * time.Second, "2h": 2 * time.Hour, "0": -1, "0s": -1, "0m": -1} {
 		if d, err := ParseFallbackIdle(in); err != nil || d != want {
 			t.Errorf("%q: %v, %v; want %v", in, d, err, want)
 		}
 	}
-	for _, bad := range []string{"soon", "-1m", "0s", "8760h", "10"} {
+	for _, bad := range []string{"soon", "-1m", "8760h", "10"} {
 		if _, err := ParseFallbackIdle(bad); err == nil {
 			t.Errorf("%q was accepted", bad)
 		}
@@ -277,6 +278,7 @@ func TestFallbackIdleSetting(t *testing.T) {
 			t.Errorf("Remote idle %v: %v, want %v", cfg, got, want)
 		}
 	}
+	resetBadSettingWarnings()
 	logs := captureLog(t)
 	s, err := InferSettingsFromEnv(func(k string) string {
 		return map[string]string{InferURLEnv: "http://127.0.0.1:1", InferFallbackIdleEnv: "whenever"}[k]

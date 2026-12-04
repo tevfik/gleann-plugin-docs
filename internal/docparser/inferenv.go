@@ -340,3 +340,6 @@ func IndraStagesFromEnv(lookup func(string) string) []string {
 // badFallbackSaid holds the invalid infer_fallback values already reported, so that a value that settings are read
 // with more than once is reported once.
 var badFallbackSaid sync.Map
+
+// resetBadSettingWarnings forgets the invalid values already reported (for tests that check the warning).
+func resetBadSettingWarnings() { badFallbackSaid.Clear() }

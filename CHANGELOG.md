@@ -30,6 +30,16 @@
   logs one warning and means the default.
 
 ### Fixed
+- A server whose ready check answers while its calls fail (an overloaded one) costs one immediate probe per
+  conversation and no more: later calls follow the 5 s rule, and a stage logs `is back` only when a call of it
+  succeeds, so such a server no longer flaps the log (one `unavailable` line per stage, as for a plain outage).
+- A model swapped for one with the same tensor names but another shape or class count (for example a recogniser with
+  another dictionary) is noticed too: the callers' own shape checks now probe the metadata again, so it is
+  `model_mismatch` (local model, or 503 in `error` mode) and not a malformed answer for every page. A recheck that finds
+  nothing wrong is not repeated for the same stage within 5 s, so a server that refuses long pages on purpose costs one
+  probe per 5 s, not one per page.
+- A page that waits for `Parser.Close` of the Indra parser gets a clear error, not one from a closed session.
+- `infer_fallback_idle` accepts `0s` and any zero duration as "never unload".
 - A server that drops packets no longer costs a probe timeout (5 s) per page while a document runs on the fallback:
   the first call of a conversation probes a down server, and when that fails the rest of the conversation runs on the
   local models without probing again. The next conversation probes once more, so a server that is back is used by the
