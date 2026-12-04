@@ -279,6 +279,10 @@ remote is unusable, `{"state": "fallback" | "unavailable", "kind": ...}` (`fallb
 `unavailable`: no local model can run, so its conversions fail). While `status` is `degraded` the answer also has
 `"degraded": true`. The top-level `status` stays `ok` and the HTTP code stays 200: the plugin is serving, and a host or
 monitor that reads `status == "ok"` as running (gleann does) would otherwise flap. Alert on `degraded`.
+`/health` reports the circuit as the last probe or call left it and never contacts the server: after the server
+comes back it can read degraded until the next conversation's first call probes it (or the 30 s background probe
+does), while that conversation then runs remote. It never reads remote for a stage that would run locally. `0s` and `0`
+both mean "never unload" for `infer_fallback_idle`.
 
 In both modes an outage never yields a successful conversion whose scanned pages are empty. A malformed answer (wrong
 shape or datatype, not JSON) or a refusal of one call (a model error) is not an outage: it keeps its per-item

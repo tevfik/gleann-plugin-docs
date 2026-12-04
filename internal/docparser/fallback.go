@@ -7,7 +7,6 @@ import (
 	"log"
 	"os"
 	"path/filepath"
-	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -58,11 +57,12 @@ func ParseFallbackIdle(s string) (time.Duration, error) {
 	switch s {
 	case "":
 		return DefaultFallbackIdle, nil
-	case "0":
-		return -1, nil
 	}
 	d, err := time.ParseDuration(s)
-	if err != nil || d <= 0 || d > 7*24*time.Hour {
+	if s == "0" || (err == nil && d == 0) {
+		return -1, nil
+	}
+	if err != nil || d < 0 || d > 7*24*time.Hour {
 		return 0, fmt.Errorf("want a duration such as 30s or 10m (at most 168h), or 0 to keep the model loaded")
 	}
 	return d, nil
@@ -115,14 +115,17 @@ type convKey struct{}
 
 // convState is what the calls of one conversation know about the server.
 type convState struct {
-	down atomic.Bool // a probe in this conversation found the server unusable: no more probing until the next one
+	probed atomic.Bool // the conversation has had its immediate probe
+	down   atomic.Bool // a probe of this conversation found the server unusable: no more probing until the next one
 }
 
 // WithConversation marks the calls of one conversation. While the server is down, the first call of the conversation
-// probes it again at once, without waiting for the 5 s since the last failure (a server that came back is used by the
-// first conversation that needs it, by every stage). When that probe fails, the rest of the conversation runs on the
-// fallback without probing again for each page: on a server that drops packets every probe costs its full timeout.
-// The next conversation probes once more. Calls without a conversation keep the 5 s rule.
+// that finds it down probes it at once, without waiting for the 5 s since the last failure: a server that came back
+// is used by the first conversation that needs it, by every stage. Later calls of the conversation follow the normal
+// 5 s rule, so a server whose ready check answers while its calls fail (an overloaded one) costs at most one probe
+// per conversation and not one per call. When a probe fails, the rest of the conversation runs on the fallback
+// without probing again: on a server that drops packets every probe costs its full timeout. The next conversation
+// probes once more. Calls without a conversation keep the 5 s rule.
 func WithConversation(ctx context.Context) context.Context {
 	if _, ok := ctx.Value(convKey{}).(*convState); ok {
 		return ctx
@@ -133,24 +136,6 @@ func WithConversation(ctx context.Context) context.Context {
 func convOf(ctx context.Context) *convState {
 	c, _ := ctx.Value(convKey{}).(*convState)
 	return c
-}
-
-// stagesBack logs, for each stage that ran locally because the server was unavailable, that it is back, and
-// forgets the outage: the circuit is closed, so the next call of every stage goes to the server.
-func (r *Remote) stagesBack() {
-	r.nmu.Lock()
-	var back []string
-	for stage, kind := range r.stageKinds {
-		if kind != "" {
-			back = append(back, stage)
-			r.stageKinds[stage] = ""
-		}
-	}
-	r.nmu.Unlock()
-	sort.Strings(back)
-	for _, stage := range back {
-		log.Printf("[infer] remote %s is back: it runs on the remote (accelerator) path again", StageLabel(stage))
-	}
 }
 
 // KindName is the kind of an outage as /health and the log show it: unreachable, unauthorized, redirect,

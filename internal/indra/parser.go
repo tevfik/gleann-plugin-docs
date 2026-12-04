@@ -2,6 +2,7 @@ package indra
 
 import (
 	"context"
+	"errors"
 	"image"
 	"log"
 	"math"
@@ -80,6 +81,9 @@ func NewParserWith(dir string, threads int, opt Options) (*Parser, error) {
 	}
 	return &Parser{m: m, NoDeskew: os.Getenv(DeskewEnv) == "0", LogTimings: os.Getenv(TimingsEnv) == "1"}, nil
 }
+
+// errParserClosed is what a page that waited for the parser's lock while Close ran gets: the sessions are gone.
+var errParserClosed = errors.New("the Indra parser is closed (the plugin is shutting down)")
 
 // Close releases the ONNX sessions, once the page being read is done.
 func (p *Parser) Close() error {
@@ -191,6 +195,9 @@ func toLines(ls []rline) []Line {
 func (p *Parser) ParsePage(ctx context.Context, img image.Image) (string, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	if p.closed {
+		return "", errParserClosed
+	}
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
@@ -218,6 +225,9 @@ func (p *Parser) ParsePage(ctx context.Context, img image.Image) (string, error)
 func (p *Parser) TableBoxes(ctx context.Context, img image.Image) ([]image.Rectangle, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	if p.closed {
+		return nil, errParserClosed
+	}
 	pg, err := p.read(ctx, img)
 	if err != nil {
 		return nil, err

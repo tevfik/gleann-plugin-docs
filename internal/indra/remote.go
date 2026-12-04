@@ -10,6 +10,7 @@ import (
 	"slices"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/tevfik/gleann-plugin-docs/internal/docparser"
 	"github.com/tevfik/gleann-plugin-docs/internal/oip"
@@ -331,6 +332,8 @@ func badResponse(stage, format string, args ...any) error {
 
 // detect runs the detector on the h x w ink map and returns its [c][h/2][w/2] output.
 func (x *remoteIndra) detect(ctx context.Context, ink []float32, h, w int) (out []float32, c, oh, ow int, err error) {
+	started := time.Now()
+	defer func() { err = x.r.RecheckedErr(ctx, docparser.StageIndraDet, started, err) }()
 	oh, ow = h/outStride, w/outStride
 	res, err := x.r.Infer(ctx, docparser.StageIndraDet,
 		func(n docparser.StageNames) []oip.Tensor {
@@ -363,6 +366,8 @@ func (x *remoteIndra) detect(ctx context.Context, ink []float32, h, w int) (out 
 
 // recLine reads one line crop (height x w) and returns its logits [steps][nc] and the class map (nil = identity).
 func (x *remoteIndra) recLine(ctx context.Context, crop []float32, height, w int) (logits []float32, steps, nc int, keep []int, err error) {
+	started := time.Now()
+	defer func() { err = x.r.RecheckedErr(ctx, docparser.StageIndraRec, started, err) }()
 	res, err := x.r.Infer(ctx, docparser.StageIndraRec,
 		func(n docparser.StageNames) []oip.Tensor {
 			return []oip.Tensor{{Name: n.In, Shape: []int{1, 1, height, w}, Data: crop}}
@@ -529,6 +534,8 @@ func packOrderRows(feats, thumbs []float32, n int) []float32 {
 // order runs the remote order model on n lines and returns the order, class and same-block logits as [n][n],
 // [n][nClasses] and [n][n], row-major.
 func (x *remoteIndra) order(ctx context.Context, feats, thumbs []float32, n int) (a, cls, same []float32, err error) {
+	started := time.Now()
+	defer func() { err = x.r.RecheckedErr(ctx, docparser.StageIndraOrder, started, err) }()
 	// A server may answer at a bucket size N >= n (it pads the lines): the caps allow up to the line limit.
 	big := max(n, x.orderLines)
 	res, err := x.r.Infer(ctx, docparser.StageIndraOrder,
