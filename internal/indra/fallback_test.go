@@ -99,36 +99,46 @@ func TestOutageMidPageRereadsEveryLineLocally(t *testing.T) {
 	g := newRig(t, rigOpts{fallback: docparser.FallbackLocal})
 	localStages(t, g)
 	g.probe(t)
-	want, err := (&Parser{m: g.m, NoDeskew: true}).ParsePage(context.Background(), levelPage())
-	if err != nil {
-		t.Fatal(err)
+	onServer, err := (&Parser{m: g.m, NoDeskew: true}).ParsePage(context.Background(), levelPage())
+	if err != nil || !strings.Contains(onServer, "aaş") {
+		t.Fatalf("on the server: %q, %v", onServer, err)
 	}
 	lineCount := g.srv.Count(http.MethodPost, "/indra_rec/infer") // one call per line on the clean run
 	if lineCount < 2 {
 		t.Fatalf("the page has %d lines, the test needs two or more", lineCount)
 	}
+	// The local recogniser reads differently from the server: every line is blank (no confidence). A page that is
+	// re-read whole therefore has no text; a page that kept the lines the server had answered would mix the two.
 	var local atomic.Int32
 	read := g.m.recLocal
 	g.m.recLocal = func(crop []float32, height, w int) ([]float32, int, int, []int, error) {
 		local.Add(1)
-		return read(crop, height, w)
+		data, steps, nc, keep, err := read(crop, height, w)
+		blank := make([]float32, len(data))
+		for st := 0; st < steps; st++ {
+			blank[st*nc] = 10
+		}
+		return blank, steps, nc, keep, err
 	}
-	// The detector answers, then the server dies before the recogniser.
+	// The detector answers, then the server loses the recogniser from the second line on.
 	var recCalls atomic.Int32
 	g.srv.Intercept = func(w http.ResponseWriter, r *http.Request) bool {
 		if r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/indra_rec/infer") && recCalls.Add(1) == 2 {
-			g.srv.Unload("indra_rec") // the model is gone: 404 from the second line on
+			g.srv.Unload("indra_rec")
 		}
 		return false
 	}
 	got, err := (&Parser{m: g.m, NoDeskew: true}).ParsePage(context.Background(), levelPage())
-	if err != nil || got != want {
-		t.Fatalf("got %q, %v; want %q", got, err, want)
+	if err != nil {
+		t.Fatal(err)
 	}
-	// The whole page is read again locally, also the line the server had answered: a missing reset would read
-	// fewer lines here and mix two readings on one page.
 	if n := int(local.Load()); n != lineCount {
 		t.Errorf("the local recogniser read %d lines, the page has %d", n, lineCount)
+	}
+	for _, text := range lineTexts[1:] {
+		if strings.Contains(got, text) {
+			t.Errorf("the page still has the server's reading %q of a line the local recogniser read:\n%s", text, got)
+		}
 	}
 }
 

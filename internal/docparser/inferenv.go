@@ -2,9 +2,11 @@ package docparser
 
 import (
 	"fmt"
+	"log"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/tevfik/gleann-plugin-docs/internal/oip"
@@ -166,7 +168,13 @@ func InferSettingsFromEnv(lookup func(string) string) (*InferSettings, error) {
 		return n, nil
 	}
 	if s.Fallback, err = ParseFallback(lookup(InferFallbackEnv)); err != nil {
-		return nil, fmt.Errorf("%s: %w", InferFallbackEnv, err)
+		// A bad value must not switch the page parser off: pages that need OCR would then be skipped from a
+		// successful conversion. It behaves as the default and says so, once.
+		s.Fallback = FallbackLocal
+		bad := lookup(InferFallbackEnv)
+		if _, said := badFallbackSaid.LoadOrStore(bad, true); !said {
+			log.Printf("[infer] %s=%q is not valid (%v): using the default, %s", InferFallbackEnv, bad, err, FallbackLocal)
+		}
 	}
 	secs, err := num(InferTimeoutEnv, DefaultInferTimeout, 1, 900)
 	if err != nil {
@@ -319,3 +327,7 @@ func IndraStagesFromEnv(lookup func(string) string) []string {
 	_, ind := SplitStages(stages)
 	return ind
 }
+
+// badFallbackSaid holds the invalid infer_fallback values already reported, so that a value that settings are read
+// with more than once is reported once.
+var badFallbackSaid sync.Map
