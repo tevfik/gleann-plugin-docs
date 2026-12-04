@@ -122,7 +122,7 @@ func TestFirstConversionAfterRecoveryRunsEveryStageRemotely(t *testing.T) {
 	p := &Parser{m: g.m, NoDeskew: true}
 	convert := func(pages int) string {
 		t.Helper()
-		ctx := docparser.WithRearm(context.Background()) // one conversion
+		ctx := docparser.WithConversation(context.Background()) // one conversion
 		var last string
 		for i := 0; i < pages; i++ {
 			md, err := p.ParsePage(ctx, levelPage())

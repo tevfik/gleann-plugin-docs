@@ -366,18 +366,24 @@ func (r *Remote) gate(ctx context.Context) error {
 	if ready {
 		return nil
 	}
-	if !probed || r.now().Sub(last) >= minReprobe || takeRearm(ctx) {
-		if !probed {
-			last = time.Unix(0, 1) // any finished probe is newer
+	conv := convOf(ctx)
+	if conv == nil || !conv.down.Load() {
+		if !probed || conv != nil || r.now().Sub(last) >= minReprobe {
+			if !probed {
+				last = time.Unix(0, 1) // any finished probe is newer
+			}
+			if err := r.probeSince(ctx, last); err == nil {
+				return nil
+			} else if perr := ctx.Err(); perr != nil {
+				return perr
+			}
+			r.mu.Lock()
+			kind, detail = r.kind, r.detail
+			r.mu.Unlock()
+			if conv != nil {
+				conv.down.Store(true)
+			}
 		}
-		if err := r.probeSince(ctx, last); err == nil {
-			return nil
-		} else if perr := ctx.Err(); perr != nil {
-			return perr
-		}
-		r.mu.Lock()
-		kind, detail = r.kind, r.detail
-		r.mu.Unlock()
 	}
 	if kind == "" {
 		kind, detail = "not ready", "the remote inference server has not been probed yet"
