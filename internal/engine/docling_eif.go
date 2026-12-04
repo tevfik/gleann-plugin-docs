@@ -125,6 +125,7 @@ import (
 	"unicode/utf8"
 	"unsafe"
 
+	"github.com/tevfik/gleann-plugin-docs/internal/docparser"
 	"github.com/tevfik/gleann-plugin-docs/internal/parser"
 )
 
@@ -268,7 +269,8 @@ func (e *EIFDoclingEngine) Convert(ctx context.Context, filePath string) (string
 	if err := preflight(filePath); err != nil {
 		return "", 0, err
 	}
-	ctx, _ = budgetFrom(ctx) // one output budget for the whole conversion
+	ctx, _ = budgetFrom(ctx)       // one output budget for the whole conversion
+	ctx = docparser.WithRearm(ctx) // a server that came back is probed at once by the first call that needs it
 	md, pages, err := e.convert(ctx, filePath)
 	if err != nil {
 		err = e.explainOutage(err)

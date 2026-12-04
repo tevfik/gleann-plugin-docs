@@ -23,6 +23,10 @@
   the remote stages in that mode; nothing is downloaded by itself.
 
 ### Fixed
+- After an outage of the inference server, the first conversion that finds it back now uses it for every stage, and
+  each stage logs `is back` once. Before, the circuit stayed open for 5 s after the last failure, so the first stage
+  calls of that conversion still ran on the local models while a later one closed the circuit and the status already
+  read remote.
 - A scanned page, or a picture in an Office file, that a stage failed to read no longer disappears from a successful
   conversion. A local fallback that opens and then fails to run is a 503; any other failure (a malformed answer, an
   Indra page over the order limit without a local order model, a failed render) is a 422 naming the page. The

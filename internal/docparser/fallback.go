@@ -7,8 +7,10 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/tevfik/gleann-plugin-docs/internal/oip"
 )
@@ -71,6 +73,42 @@ func FallbackFailed(stage string, remoteErr, localErr error) error {
 // an oip.ErrInferUnavailable (503), never a page to skip.
 func FallbackRunFailed(stage string, remoteErr, runErr error) error {
 	return fmt.Errorf("%s: the local fallback failed to run (%w); the remote stage failed: %w", stage, runErr, remoteErr)
+}
+
+type rearmKey struct{}
+
+// WithRearm marks a conversion. While the server is down, a call of that conversion probes it again at once (once),
+// without waiting for the 5 s since the last failure: a server that came back is used by the first conversion that
+// needs it, by every stage, and not by the later stages only.
+func WithRearm(ctx context.Context) context.Context {
+	if _, ok := ctx.Value(rearmKey{}).(*atomic.Bool); ok {
+		return ctx
+	}
+	return context.WithValue(ctx, rearmKey{}, new(atomic.Bool))
+}
+
+// takeRearm reports whether ctx carries a rearm that has not been used yet, and uses it.
+func takeRearm(ctx context.Context) bool {
+	b, ok := ctx.Value(rearmKey{}).(*atomic.Bool)
+	return ok && b.CompareAndSwap(false, true)
+}
+
+// stagesBack logs, for each stage that ran locally because the server was unavailable, that it is back, and
+// forgets the outage: the circuit is closed, so the next call of every stage goes to the server.
+func (r *Remote) stagesBack() {
+	r.nmu.Lock()
+	var back []string
+	for stage, kind := range r.stageKinds {
+		if kind != "" {
+			back = append(back, stage)
+			r.stageKinds[stage] = ""
+		}
+	}
+	r.nmu.Unlock()
+	sort.Strings(back)
+	for _, stage := range back {
+		log.Printf("[infer] remote %s is back: it runs on the remote (accelerator) path again", StageLabel(stage))
+	}
 }
 
 // KindName is the kind of an outage as /health and the log show it: unreachable, unauthorized, redirect,
