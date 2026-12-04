@@ -107,10 +107,17 @@ func (e *EIFDoclingEngine) initHybrid() {
 		return
 	}
 	if strings.EqualFold(os.Getenv(envEngine), "indra") {
-		if os.Getenv(docparser.InferURLEnv) != "" {
-			log.Printf("[docling-onnx] %s is set but the indra engine runs its own models locally; it is unused unless the engine falls back to layout + PP-OCR", docparser.InferURLEnv)
+		opt, remote, err := indraOptions()
+		if err != nil {
+			// A broken remote setting must not quietly turn into local OCR or another parser.
+			log.Printf("[docling-indra] remote inference is configured but unusable, so the page parser is off: %v", err)
+			return
 		}
-		if e.initIndra() {
+		if e.initIndra(opt) {
+			return
+		}
+		if remote {
+			log.Printf("[docling-indra] remote Indra stages are configured: no fallback to layout + PP-OCR")
 			return
 		}
 		log.Printf("[docling-indra] falling back to layout + PP-OCR when it is installed")
@@ -161,40 +168,68 @@ func (e *EIFDoclingEngine) initHybrid() {
 		log.Printf("[docling-onnx] ready (profile=%s, %d dpi, deep tables=%v)", profile.Name, hybridDPI(), opts.Deep != nil)
 		return
 	}
-	e.startRemote(remote, profile, opts.Deep != nil)
+	e.startRemote(remote, "[docling-onnx]", profile.Name, opts.Deep != nil)
 }
 
 // startRemote probes the server once (at most 5 s) and starts the background
 // probe. A server that is not up yet does not stop the plugin: pages that need
 // OCR fail with a 503 until it is.
-func (e *EIFDoclingEngine) startRemote(r *docparser.Remote, profile docparser.OCRProfile, deep bool) {
+func (e *EIFDoclingEngine) startRemote(r *docparser.Remote, tag, profile string, deep bool) {
 	stages := ""
-	for _, s := range docparser.Stages {
-		stages += fmt.Sprintf(" %s=%s", s, r.Status().Stages[s])
+	st := r.Status().Stages
+	for _, s := range append(append([]string{}, docparser.Stages...), docparser.IndraStages...) {
+		if v, ok := st[s]; ok {
+			stages += fmt.Sprintf(" %s=%s", s, v)
+		}
 	}
 	if err := r.Probe(context.Background()); err != nil {
-		log.Printf("[docling-onnx] remote inference at %s is not ready yet (%s); pages that need OCR fail until it is. Retrying every 30 s.", r.Host(), r.Status().Reason)
-		log.Printf("[docling-onnx] detail: %s", r.Detail())
+		log.Printf(tag+" remote inference at %s is not ready yet (%s); pages that need OCR fail until it is. Retrying every 30 s.", r.Host(), r.Status().Reason)
+		log.Printf(tag+" detail: %s", r.Detail())
 	} else {
-		log.Printf("[docling-onnx] remote inference at %s is ready", r.Host())
+		log.Printf(tag+" remote inference at %s is ready", r.Host())
 	}
 	r.Start()
-	log.Printf("[docling-onnx] ready (profile=%s, stages:%s, %d dpi, deep tables=%v)", profile.Name, stages, hybridDPI(), deep)
+	log.Printf("%s ready (profile=%s, stages:%s, %d dpi, deep tables=%v)", tag, profile, stages, hybridDPI(), deep)
+}
+
+// indraOptions reads the remote inference settings for the Indra engine: the Indra stages (indra_det, indra_rec,
+// indra_order) named in GLEANN_DOCS_INFER_STAGES run on the server, the others locally. With no address or no
+// Indra stage named, everything runs locally as before.
+func indraOptions() (opt indra.Options, remote bool, err error) {
+	s, err := docparser.InferSettingsFromEnv(os.Getenv)
+	if err != nil || s == nil {
+		return opt, false, err
+	}
+	if _, ind := docparser.SplitStages(s.Stages); len(ind) == 0 {
+		if os.Getenv(docparser.InferURLEnv) != "" {
+			log.Printf("[docling-indra] %s is set but names no Indra stage (indra_det, indra_rec, indra_order): the Indra models run locally", docparser.InferStagesEnv)
+		}
+		return opt, false, nil
+	}
+	if s.Token, err = inferToken(s.URL); err != nil {
+		return opt, false, err
+	}
+	opt.Infer = s
+	return opt, true, nil
 }
 
 // initIndra starts the Indra OCR parser. The models are not downloaded
 // automatically (their license differs from the code's: read it first); a
 // missing directory or runtime is logged and reported as false so that the
 // caller can use the other parser instead of dropping scanned pages.
-func (e *EIFDoclingEngine) initIndra() bool {
+func (e *EIFDoclingEngine) initIndra(opt indra.Options) bool {
 	dir := indra.ModelDir()
 	threads := min(4, runtime.NumCPU())
-	p, err := indra.NewParser(dir, threads)
+	p, err := indra.NewParserWith(dir, threads, opt)
 	if err != nil {
 		log.Printf("[docling-indra] disabled: %v (models expected in %s, see `gleann-plugin-docs models download --indra`)", err, dir)
 		return false
 	}
 	e.hybrid = p
+	if r := p.Remote(); r != nil {
+		e.startRemote(r, "[docling-indra]", "indra", false)
+		return true
+	}
 	log.Printf("[docling-indra] ready (%s, %d dpi)", dir, hybridDPI())
 	return true
 }

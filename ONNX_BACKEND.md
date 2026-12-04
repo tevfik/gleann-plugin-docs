@@ -78,6 +78,12 @@ implementation and a remote one (`runner.go`, `remote.go`), and a remote stage n
 requires the page's Markdown to be byte for byte the one the local parser produces (it needs the models and the
 library, like the other integration tests). The JSON/FP32 wire format proves parity, not speed.
 
+The Indra engine's three stages (`indra_det`, `indra_rec`, `indra_order`) can run remotely as well (`internal/indra/remote.go`;
+README, "Indra OCR on the server"). They are served grey, NCHW, one line or page per request, with the reading-order
+model packed into one input row per line. The local order model stays the fallback for pages over the line limit,
+so `order.onnx` is kept in the Indra model list. `TestEndToEndSubsetAndFullVocabulary` and the order tests in
+`internal/indra/remote_test.go` run the whole engine against a fake server, with the order of the result asserted.
+
 ## Tesseract engine (optional)
 
 Select `engine: "tesseract"` (or `GLEANN_DOCLING_ONNX_ENGINE=tesseract`) to read scanned documents with the

@@ -183,3 +183,7 @@ func newSingleIOSession(model []byte, intraThreads int) (*ort.DynamicAdvancedSes
 func NewSession(model []byte, inputs, outputs []string, intraThreads int) (*ort.DynamicAdvancedSession, error) {
 	return newSession(model, inputs, outputs, intraThreads)
 }
+
+// InitRuntime loads and initialises ONNX Runtime (once). Code that reads a model file's metadata before it opens a
+// session must call it first.
+func InitRuntime() error { return initORT() }

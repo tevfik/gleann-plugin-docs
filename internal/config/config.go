@@ -70,9 +70,16 @@ type Config struct {
 	InferModelLayout    string `json:"infer_model_layout,omitempty"`
 	InferModelDet       string `json:"infer_model_det,omitempty"`
 	InferModelRec       string `json:"infer_model_rec,omitempty"`
-	InferTimeout        int    `json:"infer_timeout,omitempty"`         // seconds per call (0 = 60)
-	InferMaxInflight    int    `json:"infer_max_inflight,omitempty"`    // concurrent calls (0 = 4)
-	InferMaxResponseMB  int    `json:"infer_max_response_mb,omitempty"` // cap on a response (0 = 256)
+	// The Indra engine's stages (infer_stages names indra_det, indra_rec, indra_order): model names, the
+	// recogniser's character set (auto, full, tr-en) and the most lines of one reading-order request.
+	InferModelIndraDet   string `json:"infer_model_indra_det,omitempty"`
+	InferModelIndraRec   string `json:"infer_model_indra_rec,omitempty"`
+	InferModelIndraOrder string `json:"infer_model_indra_order,omitempty"`
+	InferIndraClasses    string `json:"infer_indra_classes,omitempty"`     // "" = auto
+	InferIndraOrderLines int    `json:"infer_indra_order_lines,omitempty"` // 0 = 256
+	InferTimeout         int    `json:"infer_timeout,omitempty"`           // seconds per call (0 = 60)
+	InferMaxInflight     int    `json:"infer_max_inflight,omitempty"`      // concurrent calls (0 = 4)
+	InferMaxResponseMB   int    `json:"infer_max_response_mb,omitempty"`   // cap on a response (0 = 256)
 
 	// Offline never downloads missing models.
 	Offline bool `json:"offline,omitempty"`
@@ -208,7 +215,8 @@ func (c *Config) validateInfer() error {
 	} else if profile, _ := docparser.ProfileByName(c.Profile); profile.Dict == nil {
 		return fmt.Errorf("the %s profile cannot use a remote recogniser: its character list is inside the model; set infer_stages to det,layout or use the latin profile", profile.Name)
 	}
-	for key, v := range map[string]string{"infer_model_layout": c.InferModelLayout, "infer_model_det": c.InferModelDet, "infer_model_rec": c.InferModelRec} {
+	for key, v := range map[string]string{"infer_model_layout": c.InferModelLayout, "infer_model_det": c.InferModelDet, "infer_model_rec": c.InferModelRec,
+		"infer_model_indra_det": c.InferModelIndraDet, "infer_model_indra_rec": c.InferModelIndraRec, "infer_model_indra_order": c.InferModelIndraOrder} {
 		if v == "" {
 			continue
 		}
@@ -218,10 +226,16 @@ func (c *Config) validateInfer() error {
 	}
 	for key, n := range map[string]struct{ v, lo, hi int }{
 		"infer_timeout": {c.InferTimeout, 1, 900}, "infer_max_inflight": {c.InferMaxInflight, 1, 64}, "infer_max_response_mb": {c.InferMaxResponseMB, 1, 4096},
+		"infer_indra_order_lines": {c.InferIndraOrderLines, 2, 100000},
 	} {
 		if n.v != 0 && (n.v < n.lo || n.v > n.hi) {
 			return fmt.Errorf("%s %d: want %d..%d", key, n.v, n.lo, n.hi)
 		}
+	}
+	switch c.InferIndraClasses {
+	case "", "auto", "full", "tr-en":
+	default:
+		return fmt.Errorf("infer_indra_classes %q: want auto, full or tr-en", c.InferIndraClasses)
 	}
 	// New checks the address, the header name and the plaintext rule without contacting the server.
 	if _, err := oip.New(oip.Options{BaseURL: c.InferURL, Token: c.InferToken, AuthHeader: c.InferAuthHeader, AllowPlaintext: c.InferAllowPlaintext}); err != nil {
@@ -308,6 +322,8 @@ func (c *Config) Env() map[string]string {
 			docparser.InferURLEnv: c.InferURL, docparser.InferStagesEnv: c.InferStages,
 			docparser.InferTokenFileEnv: c.InferTokenFile, docparser.InferAuthHeaderEnv: c.InferAuthHeader,
 			docparser.InferModelLayoutEnv: c.InferModelLayout, docparser.InferModelDetEnv: c.InferModelDet, docparser.InferModelRecEnv: c.InferModelRec,
+			docparser.InferModelIndraDetEnv: c.InferModelIndraDet, docparser.InferModelIndraRecEnv: c.InferModelIndraRec,
+			docparser.InferModelIndraOrderEnv: c.InferModelIndraOrder, docparser.InferIndraClassesEnv: c.InferIndraClasses,
 		} {
 			if v != "" {
 				env[name] = v
@@ -316,7 +332,7 @@ func (c *Config) Env() map[string]string {
 		if c.InferAllowPlaintext {
 			env[docparser.InferAllowPlainEnv] = "1"
 		}
-		for name, n := range map[string]int{docparser.InferTimeoutEnv: c.InferTimeout, docparser.InferMaxInflightEnv: c.InferMaxInflight, docparser.InferMaxResponseEnv: c.InferMaxResponseMB} {
+		for name, n := range map[string]int{docparser.InferTimeoutEnv: c.InferTimeout, docparser.InferMaxInflightEnv: c.InferMaxInflight, docparser.InferMaxResponseEnv: c.InferMaxResponseMB, docparser.InferIndraOrderLinesEnv: c.InferIndraOrderLines} {
 			if n > 0 {
 				env[name] = fmt.Sprint(n)
 			}
@@ -339,6 +355,17 @@ func (c *Config) Env() map[string]string {
 func (c *Config) RemoteStages() []string {
 	env := c.Env()
 	return docparser.RemoteStagesFromEnv(func(name string) string {
+		if v, ok := os.LookupEnv(name); ok {
+			return v
+		}
+		return env[name]
+	})
+}
+
+// RemoteIndraStages names the Indra stages that run on a remote inference server under the effective settings.
+func (c *Config) RemoteIndraStages() []string {
+	env := c.Env()
+	return docparser.IndraStagesFromEnv(func(name string) string {
 		if v, ok := os.LookupEnv(name); ok {
 			return v
 		}

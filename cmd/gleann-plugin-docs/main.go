@@ -434,7 +434,9 @@ func runModels(args []string) int {
 	var err error
 	needORT := true
 	if isIndra {
-		specs = indra.Models()
+		remoteIndra := config.Load().RemoteIndraStages()
+		specs = indra.ModelsFor(remoteIndra)
+		needORT = indra.NeedsONNXRuntimeFor(remoteIndra)
 		if action == "download" {
 			fmt.Println(indra.License)
 		}

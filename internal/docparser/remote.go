@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -22,6 +23,29 @@ const (
 // Stages lists them in the order they are probed.
 var Stages = []string{StageLayout, StageDet, StageRec}
 
+// The stages of the Indra engine that can run remotely (see internal/indra).
+// They are a separate set: a parser runs either the PP-OCR stages or these.
+const (
+	StageIndraDet   = "indra_det"
+	StageIndraRec   = "indra_rec"
+	StageIndraOrder = "indra_order"
+)
+
+// IndraStages lists them in the order they are probed.
+var IndraStages = []string{StageIndraDet, StageIndraRec, StageIndraOrder}
+
+// StageNames are the tensor names a stage uses on the server: the input and the
+// outputs to request, in the order the stage's runner reads them.
+type StageNames struct {
+	In   string
+	Outs []string
+}
+
+// StageValidator checks a stage's model metadata against what its runner sends
+// and expects, and returns the tensor names to use. A stage that is not
+// one of the PP-OCR stages brings its own (the Indra engine's).
+type StageValidator func(ref oip.ModelRef, md *oip.Metadata) (StageNames, error)
+
 // ErrInferUnavailable marks a failure of the remote server that every later
 // page would hit as well; the engine stops the conversion with it.
 var ErrInferUnavailable = oip.ErrInferUnavailable
@@ -37,6 +61,10 @@ const (
 type RemoteConfig struct {
 	Client           *oip.Client
 	Layout, Det, Rec string // "name" or "name@version"
+
+	// The Indra stages, with the validators that check them (one per named stage).
+	IndraDet, IndraRec, IndraOrder string
+	Validators                     map[string]StageValidator
 
 	// Test hooks.
 	Tick    <-chan time.Time // background probe trigger (default: every 30 s)
@@ -63,7 +91,8 @@ type Remote struct {
 	detail     string // operator-facing text of the last failure
 	checked    time.Time
 	probed     bool
-	names      map[string][2]string // stage -> input, output tensor name
+	names      map[string]StageNames
+	validators map[string]StageValidator
 	recClasses int
 
 	done     chan struct{}
@@ -77,15 +106,19 @@ func NewRemote(cfg RemoteConfig) (*Remote, error) {
 		return nil, errors.New("a remote stage needs a client")
 	}
 	r := &Remote{
-		client: cfg.Client, refs: map[string]oip.ModelRef{}, names: map[string][2]string{},
+		client: cfg.Client, refs: map[string]oip.ModelRef{}, names: map[string]StageNames{}, validators: cfg.Validators,
 		tick: cfg.Tick, now: cfg.Now, onProbe: cfg.OnProbe, done: make(chan struct{}), pm: make(chan struct{}, 1),
 	}
 	if r.now == nil {
 		r.now = time.Now
 	}
-	for stage, name := range map[string]string{StageLayout: cfg.Layout, StageDet: cfg.Det, StageRec: cfg.Rec} {
+	for stage, name := range map[string]string{StageLayout: cfg.Layout, StageDet: cfg.Det, StageRec: cfg.Rec,
+		StageIndraDet: cfg.IndraDet, StageIndraRec: cfg.IndraRec, StageIndraOrder: cfg.IndraOrder} {
 		if name == "" {
 			continue
+		}
+		if slices.Contains(IndraStages, stage) && cfg.Validators[stage] == nil {
+			return nil, fmt.Errorf("%s stage: no validator", stage)
 		}
 		ref, err := oip.ParseModelRef(name)
 		if err != nil {
@@ -111,9 +144,27 @@ func (r *Remote) has(stage string) bool {
 // Has is the exported form of has.
 func (r *Remote) Has(stage string) bool { return r.has(stage) }
 
-// AllRemote reports whether no stage needs a local model or ONNX Runtime.
+// AllRemote reports whether no PP-OCR stage needs a local model or ONNX Runtime.
 func (r *Remote) AllRemote() bool {
-	return r != nil && len(r.refs) == len(Stages)
+	if r == nil {
+		return false
+	}
+	for _, st := range Stages {
+		if !r.has(st) {
+			return false
+		}
+	}
+	return true
+}
+
+// HasIndra reports whether the remote stage set serves the Indra engine.
+func (r *Remote) HasIndra() bool {
+	for _, st := range IndraStages {
+		if r.has(st) {
+			return true
+		}
+	}
+	return false
 }
 
 // Model returns the model name of a remote stage.
@@ -252,15 +303,15 @@ func kindOf(err error) string {
 	return "not ready"
 }
 
-func (r *Remote) probe(ctx context.Context) (map[string][2]string, error) {
+func (r *Remote) probe(ctx context.Context) (map[string]StageNames, error) {
 	if err := r.client.Ready(ctx); err != nil {
 		return nil, err
 	}
 	r.mu.Lock()
 	classes := r.recClasses
 	r.mu.Unlock()
-	names := map[string][2]string{}
-	for _, stage := range Stages {
+	names := map[string]StageNames{}
+	for _, stage := range append(slices.Clone(Stages), IndraStages...) {
 		ref, ok := r.refs[stage]
 		if !ok {
 			continue
@@ -272,11 +323,21 @@ func (r *Remote) probe(ctx context.Context) (map[string][2]string, error) {
 		if err != nil {
 			return nil, err
 		}
-		in, out, err := validateStage(stage, ref, md, classes)
+		var sn StageNames
+		if v := r.validators[stage]; v != nil {
+			sn, err = v(ref, md)
+		} else {
+			var in, out string
+			in, out, err = validateStage(stage, ref, md, classes)
+			sn = StageNames{In: in}
+			if out != "" {
+				sn.Outs = []string{out}
+			}
+		}
 		if err != nil {
 			return nil, oip.Unavailable("model mismatch", "%v", err)
 		}
-		names[stage] = [2]string{in, out}
+		names[stage] = sn
 	}
 	return names, nil
 }
@@ -325,13 +386,28 @@ func (r *Remote) markDown(err error) {
 // infer runs one call of a stage through the gate. A failure that means the
 // server is unusable opens the circuit; a failure of one call does not.
 func (r *Remote) infer(ctx context.Context, stage string, in func(inName string) []oip.Tensor, outputs func(outName string) []oip.OutputSpec) ([]oip.Tensor, error) {
+	return r.Infer(ctx, stage,
+		func(n StageNames) []oip.Tensor { return in(n.In) },
+		func(n StageNames) []oip.OutputSpec {
+			out := ""
+			if len(n.Outs) > 0 {
+				out = n.Outs[0]
+			}
+			return outputs(out)
+		})
+}
+
+// Infer runs one call of a stage through the gate, with the tensor names the
+// last probe found. A failure that means the server is unusable opens the
+// circuit (and is an oip.ErrInferUnavailable); a failure of one call does not.
+func (r *Remote) Infer(ctx context.Context, stage string, in func(StageNames) []oip.Tensor, outputs func(StageNames) []oip.OutputSpec) ([]oip.Tensor, error) {
 	if err := r.gate(ctx); err != nil {
 		return nil, err
 	}
 	r.mu.Lock()
 	names := r.names[stage]
 	r.mu.Unlock()
-	res, err := r.client.Infer(ctx, r.refs[stage], in(names[0]), outputs(names[1]))
+	res, err := r.client.Infer(ctx, r.refs[stage], in(names), outputs(names))
 	if err != nil && errors.Is(err, oip.ErrInferUnavailable) {
 		r.markDown(err)
 	}
@@ -354,7 +430,11 @@ func (r *Remote) Status() RemoteStatus {
 	if r == nil {
 		return st
 	}
-	for _, s := range Stages {
+	list := Stages
+	if r.HasIndra() {
+		list = IndraStages
+	}
+	for _, s := range list {
 		st.Stages[s] = "local"
 		if r.has(s) {
 			st.Stages[s] = "remote"
@@ -591,3 +671,13 @@ func (c *remoteRec) Run(ctx context.Context, data []float32, n, w int) ([]float3
 	}
 	return res[0].Data, s[1], s[2], nil
 }
+
+// Workers is how many calls may be in flight at once (the client's limit).
+func (r *Remote) Workers() int { return r.workers() }
+
+// CleanText makes text that came from the server safe to print: one line, no
+// control characters, at most n bytes.
+func CleanText(s string, n int) string { return clean(s, n) }
+
+// ShapeText formats a tensor shape for messages: [1,1,-1,-1].
+func ShapeText(s []int64) string { return shapeText(s) }

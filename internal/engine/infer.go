@@ -8,6 +8,7 @@ import (
 
 	"github.com/tevfik/gleann-plugin-docs/internal/config"
 	"github.com/tevfik/gleann-plugin-docs/internal/docparser"
+	"github.com/tevfik/gleann-plugin-docs/internal/indra"
 	"github.com/tevfik/gleann-plugin-docs/internal/oip"
 )
 
@@ -23,6 +24,8 @@ import (
 //	GLEANN_DOCS_INFER_AUTH_HEADER    header that carries it (default: Authorization: Bearer)
 //	GLEANN_DOCS_INFER_ALLOW_PLAINTEXT=1  allow http:// to another host with a credential
 //	GLEANN_DOCS_INFER_MODEL_LAYOUT / _DET / _REC   model names on the server
+//	GLEANN_DOCS_INFER_STAGES also takes indra_det, indra_rec, indra_order for the indra engine
+//	  (GLEANN_DOCS_INFER_MODEL_INDRA_DET / _REC / _ORDER, _INDRA_CLASSES, _INDRA_ORDER_LINES)
 //	GLEANN_DOCS_INFER_TIMEOUT        seconds per call (default 60)
 //	GLEANN_DOCS_INFER_MAX_INFLIGHT   concurrent calls (default 4)
 //	GLEANN_DOCS_INFER_MAX_RESPONSE_MB  cap on a response (default 256)
@@ -77,6 +80,9 @@ func buildRemote(profile docparser.OCRProfile) (*docparser.Remote, error) {
 	if err != nil || s == nil {
 		return nil, err
 	}
+	if pp, ind := docparser.SplitStages(s.Stages); len(pp) == 0 && len(ind) > 0 {
+		log.Printf("[docling-onnx] %s names only Indra stages; the layout and PP-OCR models run locally (the Indra stages apply to the indra engine)", docparser.InferStagesEnv)
+	}
 	if s.Token, err = inferToken(s.URL); err != nil {
 		return nil, err
 	}
@@ -85,7 +91,10 @@ func buildRemote(profile docparser.OCRProfile) (*docparser.Remote, error) {
 
 // remote returns the remote stage set of the page parser, if any.
 func (e *EIFDoclingEngine) remote() *docparser.Remote {
-	if p, ok := e.hybrid.(*docparser.Parser); ok {
+	switch p := e.hybrid.(type) {
+	case *docparser.Parser:
+		return p.Remote()
+	case *indra.Parser:
 		return p.Remote()
 	}
 	return nil

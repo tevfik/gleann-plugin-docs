@@ -71,7 +71,7 @@ func TestDumpLines(t *testing.T) {
 		fh, _ := os.Open(f)
 		img, _ := png.Decode(fh)
 		fh.Close()
-		pg, err := p.read(img)
+		pg, err := p.read(context.Background(), img)
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -245,7 +245,7 @@ func (m Model) sets() []modelSet {
 	var sets []modelSet
 	switch m.cfg.Engine {
 	case config.EngineIndra:
-		sets = append(sets, modelSet{"Indra OCR", indra.ModelDir(), indra.Models()})
+		sets = append(sets, modelSet{"Indra OCR", indra.ModelDir(), indra.ModelsFor(m.cfg.RemoteIndraStages())})
 	case config.EngineOff, config.EngineTesseract: // no models to download
 	default:
 		if p, err := docparser.ProfileByName(m.cfg.Profile); err == nil {
@@ -276,7 +276,7 @@ func (s modelSet) missing() (n int, bytes int64) {
 // Runtime session: not when every stage runs on the remote inference server.
 func (m Model) needsORT() bool {
 	if m.cfg.Engine == config.EngineIndra {
-		return true
+		return indra.NeedsONNXRuntimeFor(m.cfg.RemoteIndraStages())
 	}
 	return docparser.NeedsONNXRuntimeFor(m.cfg.RemoteStages())
 }

@@ -6,6 +6,8 @@ import (
 	"slices"
 
 	ort "github.com/yalue/onnxruntime_go"
+
+	"github.com/tevfik/gleann-plugin-docs/internal/docparser"
 )
 
 const (
@@ -46,6 +48,13 @@ func pageToInput(g *Gray, longSide int) ([]float32, int, int, float64) {
 
 func (m *Model) detectAt(g *Gray, longSide int) ([]Box, float64, error) {
 	x, h, w, s := pageToInput(g, longSide)
+	if m.rem.has(docparser.StageIndraDet) {
+		out, c, oh, ow, err := m.rem.detect(m.callCtx(), x, h, w)
+		if err != nil {
+			return nil, 0, err
+		}
+		return decodeDet(out, c, oh, ow), s, nil
+	}
 	in, err := ort.NewTensor(ort.NewShape(1, 1, int64(h), int64(w)), x)
 	if err != nil {
 		return nil, 0, err

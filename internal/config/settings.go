@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/tevfik/gleann-plugin-docs/internal/docparser"
@@ -140,6 +141,26 @@ func Settings() *settings.Registry[Config] {
 			inferModelField("infer_model_layout", "Layout model name", docparser.StageLayout, func(c *Config) any { return &c.InferModelLayout }),
 			inferModelField("infer_model_det", "Detection model name", docparser.StageDet, func(c *Config) any { return &c.InferModelDet }),
 			inferModelField("infer_model_rec", "Recognition model name", docparser.StageRec, func(c *Config) any { return &c.InferModelRec }),
+			inferModelField("infer_model_indra_det", "Indra detection model name", docparser.StageIndraDet, func(c *Config) any { return &c.InferModelIndraDet }),
+			inferModelField("infer_model_indra_rec", "Indra recognition model name", docparser.StageIndraRec, func(c *Config) any { return &c.InferModelIndraRec }),
+			inferModelField("infer_model_indra_order", "Indra reading-order model name", docparser.StageIndraOrder, func(c *Config) any { return &c.InferModelIndraOrder }),
+			{Key: "infer_indra_classes", Label: "Indra character set", Type: settings.Text, Group: "Remote inference",
+				Help: "Characters the remote Indra recogniser reads: auto (by the class count the server declares), full (all 1698 classes) " +
+					"or tr-en (the 347-class Turkish + English subset). Empty = auto.",
+				Options: settings.Opts("auto", "by the class count the server declares", "full", "the full vocabulary", "tr-en", "Turkish + English subset"),
+				Bind:    func(c *Config) any { return &c.InferIndraClasses },
+				Check: func(_ *Config, v any) (any, error) {
+					switch s := v.(string); s {
+					case "", "auto":
+						return "", nil
+					case "full", "tr-en":
+						return s, nil
+					}
+					return nil, errors.New("want auto, full or tr-en")
+				}},
+			{Key: "infer_indra_order_lines", Label: "Indra order lines per request", Type: settings.Number, Group: "Remote inference", Default: docparser.DefaultIndraOrderLines,
+				Help: "Most lines one remote reading-order request carries; a page with more lines, or one the server refuses, is ordered whole by the local order model.",
+				Min:  settings.F(2), Max: settings.F(100000), Step: settings.F(16), Bind: func(c *Config) any { return &c.InferIndraOrderLines }},
 			{Key: "infer_timeout", Label: "Inference timeout (s)", Type: settings.Number, Group: "Remote inference", Default: docparser.DefaultInferTimeout,
 				Help: "Seconds one model call may take, retries included.",
 				Min:  settings.F(1), Max: settings.F(900), Step: settings.F(5), Bind: func(c *Config) any { return &c.InferTimeout }},
@@ -241,10 +262,12 @@ func inferURLField() settings.Field[Config] {
 
 func inferStagesField() settings.Field[Config] {
 	return settings.Field[Config]{Key: "infer_stages", Label: "Remote stages", Type: settings.Text, Group: "Remote inference",
-		Help: "Which models run on the server: layout, det (text detection), rec (text recognition), comma separated. Empty = all three. " +
+		Help: "Which models run on the server: layout, det (text detection), rec (text recognition) for the PP-OCR parser, " +
+			"indra_det, indra_rec, indra_order for the indra engine, comma separated. Empty = layout, det and rec. " +
 			"The others run locally. Changing it over HTTP needs the access token.",
-		Options: settings.Opts("det,rec", "OCR only (page layout stays local)", "layout,det,rec", "all three"),
-		Bind:    func(c *Config) any { return &c.InferStages },
+		Options: settings.Opts("det,rec", "OCR only (page layout stays local)", "layout,det,rec", "all three PP-OCR stages",
+			"indra_det,indra_rec,indra_order", "all three Indra stages"),
+		Bind: func(c *Config) any { return &c.InferStages },
 		Check: func(_ *Config, v any) (any, error) {
 			s := v.(string)
 			if s == "" {
@@ -254,7 +277,7 @@ func inferStagesField() settings.Field[Config] {
 			if err != nil {
 				return nil, err
 			}
-			if len(stages) == len(docparser.Stages) {
+			if slices.Equal(stages, docparser.Stages) {
 				return "", nil // the default is stored as empty
 			}
 			return strings.Join(stages, ","), nil
