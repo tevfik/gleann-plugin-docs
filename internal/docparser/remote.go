@@ -61,6 +61,8 @@ const (
 type RemoteConfig struct {
 	Client           *oip.Client
 	Layout, Det, Rec string // "name" or "name@version"
+	// Fallback is what a stage does in an outage: FallbackLocal (default) or FallbackError.
+	Fallback string
 
 	// The Indra stages, with the validators that check them (one per named stage).
 	IndraDet, IndraRec, IndraOrder string
@@ -77,11 +79,12 @@ type RemoteConfig struct {
 // keeps the answer to "is the server ready" so that a page that needs a stage
 // fails at once, without a request, while the server is down.
 type Remote struct {
-	client  *oip.Client
-	refs    map[string]oip.ModelRef
-	tick    <-chan time.Time
-	now     func() time.Time
-	onProbe func(error)
+	client   *oip.Client
+	refs     map[string]oip.ModelRef
+	fallback string
+	tick     <-chan time.Time
+	now      func() time.Time
+	onProbe  func(error)
 
 	pm chan struct{} // one probe at a time (a token held while probing)
 
@@ -106,7 +109,7 @@ func NewRemote(cfg RemoteConfig) (*Remote, error) {
 		return nil, errors.New("a remote stage needs a client")
 	}
 	r := &Remote{
-		client: cfg.Client, refs: map[string]oip.ModelRef{}, names: map[string]StageNames{}, validators: cfg.Validators,
+		client: cfg.Client, refs: map[string]oip.ModelRef{}, names: map[string]StageNames{}, validators: cfg.Validators, fallback: cfg.Fallback,
 		tick: cfg.Tick, now: cfg.Now, onProbe: cfg.OnProbe, done: make(chan struct{}), pm: make(chan struct{}, 1),
 	}
 	if r.now == nil {

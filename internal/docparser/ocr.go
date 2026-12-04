@@ -112,16 +112,15 @@ func newOCR(dir string, profile OCRProfile, intraThreads int, o OCROptions, remo
 
 	if remote.has(StageDet) {
 		det = &remoteDet{r: remote}
+		if remote.Fallback() == FallbackLocal {
+			det = &fbDet{remote: det, r: remote, local: lazyRunner[detRunner]{
+				open: func() (detRunner, error) { return openLocalDet(dir, profile, intraThreads) }}}
+		}
 	} else {
-		detData, err := loadModel(dir, profile.Det)
-		if err != nil {
+		var err error
+		if det, err = openLocalDet(dir, profile, intraThreads); err != nil {
 			return nil, err
 		}
-		sess, err := newSingleIOSession(detData, intraThreads)
-		if err != nil {
-			return nil, fmt.Errorf("detection model: %w", err)
-		}
-		det = &ortDet{sess: sess}
 	}
 
 	var chars string
@@ -133,6 +132,10 @@ func newOCR(dir string, profile OCRProfile, intraThreads int, o OCROptions, remo
 		}
 		chars = strings.TrimSuffix(string(raw), "\n")
 		rec = &remoteRec{r: remote}
+		if remote.Fallback() == FallbackLocal {
+			rec = &fbRec{remote: rec, r: remote, local: lazyRunner[recRunner]{
+				open: func() (recRunner, error) { return openLocalRec(dir, profile, intraThreads) }}}
+		}
 	} else {
 		recData, err := loadModel(dir, profile.Rec)
 		if err != nil {
@@ -564,4 +567,30 @@ func padWhite(img image.Image, pad int) image.Image {
 	draw.Draw(dst, dst.Bounds(), image.NewUniform(color.White), image.Point{}, draw.Src)
 	draw.Draw(dst, image.Rect(pad, pad, pad+b.Dx(), pad+b.Dy()), img, b.Min, draw.Src)
 	return dst
+}
+
+// openLocalDet loads the text detector of profile from dir on a local session. It never downloads.
+func openLocalDet(dir string, profile OCRProfile, intraThreads int) (detRunner, error) {
+	data, err := loadModel(dir, profile.Det)
+	if err != nil {
+		return nil, err
+	}
+	sess, err := newSingleIOSession(data, intraThreads)
+	if err != nil {
+		return nil, fmt.Errorf("detection model: %w", err)
+	}
+	return &ortDet{sess: sess}, nil
+}
+
+// openLocalRec loads the text recogniser of profile from dir on a local session. It never downloads.
+func openLocalRec(dir string, profile OCRProfile, intraThreads int) (recRunner, error) {
+	data, err := loadModel(dir, profile.Rec)
+	if err != nil {
+		return nil, err
+	}
+	sess, err := newSingleIOSession(data, intraThreads)
+	if err != nil {
+		return nil, fmt.Errorf("recognition model: %w", err)
+	}
+	return &ortRec{sess: sess}, nil
 }

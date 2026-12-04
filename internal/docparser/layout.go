@@ -51,8 +51,22 @@ func NewLayoutDetector(dir string, intraThreads int) (*LayoutDetector, error) {
 // remote has the layout stage, and on a local session otherwise.
 func newLayoutDetector(dir string, intraThreads int, remote *Remote) (*LayoutDetector, error) {
 	if remote.has(StageLayout) {
-		return &LayoutDetector{run: &remoteLayout{r: remote}}, nil
+		var run layoutRunner = &remoteLayout{r: remote}
+		if remote.Fallback() == FallbackLocal {
+			run = &fbLayout{remote: run, r: remote, local: lazyRunner[layoutRunner]{
+				open: func() (layoutRunner, error) { return openLocalLayout(dir, intraThreads) }}}
+		}
+		return &LayoutDetector{run: run}, nil
 	}
+	run, err := openLocalLayout(dir, intraThreads)
+	if err != nil {
+		return nil, err
+	}
+	return &LayoutDetector{run: run}, nil
+}
+
+// openLocalLayout loads the layout model from dir on a local session. It never downloads.
+func openLocalLayout(dir string, intraThreads int) (layoutRunner, error) {
 	data, err := loadModel(dir, LayoutModel)
 	if err != nil {
 		return nil, err
@@ -61,7 +75,7 @@ func newLayoutDetector(dir string, intraThreads int, remote *Remote) (*LayoutDet
 	if err != nil {
 		return nil, fmt.Errorf("layout model: %w", err)
 	}
-	return &LayoutDetector{run: &ortLayout{sess: sess}}, nil
+	return &ortLayout{sess: sess}, nil
 }
 
 // Close releases the session.
