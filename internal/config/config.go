@@ -75,7 +75,10 @@ type Config struct {
 	InferModelIndraDet   string `json:"infer_model_indra_det,omitempty"`
 	InferModelIndraRec   string `json:"infer_model_indra_rec,omitempty"`
 	InferModelIndraOrder string `json:"infer_model_indra_order,omitempty"`
-	InferIndraClasses    string `json:"infer_indra_classes,omitempty"`     // "" = auto
+	InferIndraClasses    string `json:"infer_indra_classes,omitempty"` // "" = auto
+	// InferFallback is what a stage does when the inference server is unavailable: "" or "local" runs it on the
+	// local model when that is installed, "error" fails the conversion with a 503.
+	InferFallback        string `json:"infer_fallback,omitempty"`
 	InferIndraOrderLines int    `json:"infer_indra_order_lines,omitempty"` // 0 = 256
 	InferTimeout         int    `json:"infer_timeout,omitempty"`           // seconds per call (0 = 60)
 	InferMaxInflight     int    `json:"infer_max_inflight,omitempty"`      // concurrent calls (0 = 4)
@@ -198,6 +201,9 @@ func (c *Config) Validate() error {
 
 // validateInfer checks the remote inference settings the way the engine reads them.
 func (c *Config) validateInfer() error {
+	if _, err := docparser.ParseFallback(c.InferFallback); err != nil {
+		return fmt.Errorf("infer_fallback %q: %w", c.InferFallback, err)
+	}
 	if c.InferURL == "" {
 		if c.InferStages != "" {
 			return fmt.Errorf("infer_stages needs infer_url")
@@ -324,6 +330,7 @@ func (c *Config) Env() map[string]string {
 			docparser.InferModelLayoutEnv: c.InferModelLayout, docparser.InferModelDetEnv: c.InferModelDet, docparser.InferModelRecEnv: c.InferModelRec,
 			docparser.InferModelIndraDetEnv: c.InferModelIndraDet, docparser.InferModelIndraRecEnv: c.InferModelIndraRec,
 			docparser.InferModelIndraOrderEnv: c.InferModelIndraOrder, docparser.InferIndraClassesEnv: c.InferIndraClasses,
+			docparser.InferFallbackEnv: c.InferFallback,
 		} {
 			if v != "" {
 				env[name] = v

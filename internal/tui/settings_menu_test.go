@@ -112,3 +112,22 @@ func TestSettingsMenuShowsTheIndraInferenceKeys(t *testing.T) {
 		t.Error("view lacks the Indra inference settings")
 	}
 }
+
+func TestSettingsMenuShowsAndEditsTheFallback(t *testing.T) {
+	right := tea.KeyMsg{Type: tea.KeyRight}
+	m := settingsOn(t, &config.Config{Completed: true, InferURL: "https://a.example"}, "infer_fallback")
+	if v := m.View(); !strings.Contains(v, "When the server is unavailable") || !strings.Contains(v, "local") {
+		t.Errorf("the view does not show the fallback setting:\n%s", v)
+	}
+	m = settingsKeys(m, right)
+	if c := config.Load(); c.InferFallback != "error" {
+		t.Errorf("after →: %q (%v)", c.InferFallback, m.err)
+	}
+	if v := m.View(); !strings.Contains(v, "error") {
+		t.Errorf("the view still shows local:\n%s", v)
+	}
+	m = settingsKeys(m, right)
+	if c := config.Load(); c.InferFallback != "" {
+		t.Errorf("after → →: %q, want the default (stored as empty)", c.InferFallback)
+	}
+}
