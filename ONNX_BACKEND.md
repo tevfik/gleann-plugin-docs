@@ -112,17 +112,34 @@ fails the same way. Text-layer PDFs and Office files are unaffected, and the def
 
 ## Indra OCR engine (optional)
 
-[`datalab-to/indra-ocr`](https://huggingface.co/datalab-to/indra-ocr) runs as three ONNX models (line
+[`datalab-to/indra-ocr`](https://huggingface.co/datalab-to/indra-ocr) 1.2.0 runs as three ONNX models (line
 detector, CTC recogniser, reading order; 9 MB) straight from Go, with no Python. Select it with
 `engine=indra` in the setup screen or `GLEANN_DOCLING_ONNX_ENGINE=indra`; fetch the models with
-`gleann-plugin-docs models download --indra` (pinned Hugging Face revision, SHA-256 verified).
+`gleann-plugin-docs models download --indra` (Hugging Face tag v1.2.0, pinned by revision, SHA-256 and size).
+Models downloaded for an earlier plugin version are the pre-1.2.0 weights: the plugin does not load them, and
+`models download --indra` fetches the 1.2.0 files over them.
+
+What the 1.2.0 port does:
+
+- **Recogniser.** The 1.2.0 recogniser returns logits; the line is the greedy CTC decode and a line's
+  confidence is the mean softmax peak of its characters. Lines under 0.5 keep their box and get no text.
+- **Reading order.** The 1.2.0 order model also looks at a 12 x 48 thumbnail of each line (box plus a quarter
+  line height above and below, bilinear, ink = 1), built from the page.
+- **Deskew.** Before detection the page's tilt is estimated: every 2 degrees over +-45 on a small thumbnail,
+  then 0.5 and 0.1 degree steps around the best angles on an 800 pixel one, each angle scored by how sharply the
+  row-by-row ink profile changes. The angles of a pass are scored in parallel (at most 8 goroutines). A tilt of
+  0.3 degrees or more is corrected with a bilinear warp that equals OpenCV 4.x `warpAffine` byte for byte; table
+  boxes are mapped back onto the page as it was given. `GLEANN_INDRA_DESKEW=0` switches the correction off.
+- **Timings.** `GLEANN_INDRA_TIMINGS=1` logs, per page, the time of grey conversion plus deskew, detection,
+  and recognition plus reading order.
 
 **License.** The code is Apache-2.0, the weights are under a modified OpenRAIL-M license: free for research,
-personal use and organisations under USD 20M revenue and funding, not for use that competes with Datalab's
+personal use and organisations under USD 5M revenue and funding, not for use that competes with Datalab's
 API. That is why the models are never downloaded silently: the setup screen and the command print the notice,
 and the screen asks for a `y`.
 
-Measured on this ARM64 box (3 pages, so a hint, not a benchmark): the Go port matches the Python
+Measured on this ARM64 box with the pre-1.2.0 weights and no deskew (3 pages, so a hint, not a benchmark; not
+repeated for 1.2.0): the Go port matched the Python
 reference (box error <= 0.04 px, identical text and Markdown with the n-gram LM and script routing off).
 Word recall against the PDF text layer, 0.4-0.6 s per page including model load:
 
@@ -132,8 +149,14 @@ Word recall against the PDF text layer, 0.4-0.6 s per page including model load:
 | Turkish paper, p1 | 0.846 | 0.757 |
 | Turkish paper, p2 | 0.721 | 0.576 |
 
-Not ported: script routing and the CJK/RTL/world recognisers, the n-gram LM beam search, orientation and
-skew correction, and the math and table heads. The model card names Turkish and Czech diacritics as a weak
+A check of the deskew on synthetic pages (10 A4 pages at 200 dpi, text set in DejaVu Serif, tilted 0.9 to 2.3
+degrees, blurred, noisy, JPEG; 6 Turkish and 4 English): without deskew the 1.2.0 models read the Turkish pages at
+37.5 % and the English ones at 22.4 % character error against the text that was set, with deskew at 0.04 % and
+0.00 %; a page took about 0.3 s with deskew on 8 cores. Real scans are less tilted than these, so read it as proof
+that the correction works, not as the error rate to expect.
+
+Not ported: script routing and the CJK/RTL/world recognisers, the n-gram LM beam search, page orientation
+(90-degree turns), and the math and table heads. The model card names Turkish and Czech diacritics as a weak
 spot. Run it on your own pages before making it the default.
 
 ## How it works

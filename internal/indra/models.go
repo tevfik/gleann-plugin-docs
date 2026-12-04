@@ -13,13 +13,14 @@ const ModelDirEnv = "GLEANN_INDRA_MODELS"
 // License is shown before the models are downloaded: the code is Apache-2.0
 // but the weights carry a modified OpenRAIL-M license with commercial limits.
 const License = "Indra OCR weights (datalab-to/indra-ocr) are under a modified OpenRAIL-M license: " +
-	"free for research, personal use and organisations under USD 20M in revenue and funding; " +
+	"free for research, personal use and organisations under USD 5M in revenue and funding; " +
 	"larger organisations need a commercial license from Datalab, and the weights may not be used " +
 	"to compete with Datalab's API. Read it before you use them: " +
-	"https://huggingface.co/datalab-to/indra-ocr/blob/main/LICENSE"
+	"https://huggingface.co/datalab-to/indra-ocr/blob/" + indraRev + "/LICENSE"
 
-// indraRev pins the Hugging Face revision the checksums below belong to.
-const indraRev = "bd02167fdf2005a19962cc15188f8496a2c87d3b"
+// indraRev pins the Hugging Face revision the checksums below belong to: tag v1.2.0 of datalab-to/indra-ocr, the
+// weights the indra-ocr 1.2.0 package reads. Moving it means re-checking every checksum and size.
+const indraRev = "a04fa100e778192aa54d040a983983c6d3ee4ce5"
 
 func spec(name, file, sha string, size int64) docparser.ModelSpec {
 	return docparser.ModelSpec{
@@ -36,9 +37,9 @@ func spec(name, file, sha string, size int64) docparser.ModelSpec {
 func Models() []docparser.ModelSpec {
 	return []docparser.ModelSpec{
 		spec("det", "det.onnx", "f2bd4cba23e9c328cf7ec824634e423e191a2c6aacbbf35c62bd79dd70f62f59", 389948),
-		spec("rec", "rec.onnx", "475972a2710be4a3cbfeb2bc7f3624ffd563de07de42476fc7a290d4e1ece484", 5042161),
-		spec("order", "order.onnx", "a42db2e8b536ad3d84045a4b7f9b0a72667cf8be4aa02d63f7b38004719fb180", 2973138),
-		spec("meta", "meta.json", "4ce4c94b46f5d644033c02e718322014ff4081270f385038c571912b56696339", 211869),
+		spec("rec", "rec.onnx", "f70335cbbe4162130a414d6c360857f05b6380d4f9af5d8980685508be7bb0f7", 5040846),
+		spec("order", "order.onnx", "39e88629bca761896834379e33e65ffbf5a4b92bb937d60a73797cf8d23a7fc0", 3025760),
+		spec("meta", "meta.json", "8c28c6f0aeb81fa23b39ba4e5a89279a19755719fde5b948e0c8dacd71700115", 212035),
 	}
 }
 

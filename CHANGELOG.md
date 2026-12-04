@@ -2,6 +2,19 @@
 
 ## [Unreleased]
 
+### Added
+- Indra OCR engine: skew correction. A scanned page is levelled before its lines are detected: the skew is searched
+  over +-45 degrees in three passes (the angles of a pass are scored in parallel) and the page is turned with a
+  bilinear warp equal to OpenCV 4.x `warpAffine`. Tilts under 0.3 degrees are left alone. `GLEANN_INDRA_DESKEW=0`
+  turns it off, `GLEANN_INDRA_TIMINGS=1` logs the stage times of each page.
+
+### Changed
+- Indra OCR engine: upgraded to Indra OCR 1.2.0 (Hugging Face tag v1.2.0, revision a04fa100e778, files pinned by
+  SHA-256 and size). The recogniser reads the new logits output (line confidence is the softmax peak) and the
+  reading-order model gets 12 x 48 line thumbnails. The 1.2.0 files replace the old ones: run
+  `gleann-plugin-docs models download --indra` again; the earlier weights are not loaded any more. The licence
+  notice now gives the USD 5M revenue and funding limit of the 1.2.0 licence.
+
 ## [1.6.0] — 2026-12-03
 
 ### Security

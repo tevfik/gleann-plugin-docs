@@ -66,17 +66,16 @@ func (m *Model) Recognize(g *Gray, boxes []Box) ([]Line, error) {
 			xt.Destroy()
 			return nil, err
 		}
-		outs := []ort.Value{nil, nil, nil}
+		outs := []ort.Value{nil, nil}
 		err = m.rec.Run([]ort.Value{xt, wt}, outs)
 		xt.Destroy()
 		wt.Destroy()
 		if err != nil {
 			return nil, fmt.Errorf("indra rec: %w", err)
 		}
-		ids, ok1 := outs[0].(*ort.Tensor[int64])
-		conf, ok2 := outs[1].(*ort.Tensor[float32])
-		lens, ok3 := outs[2].(*ort.Tensor[int64])
-		if !ok1 || !ok2 || !ok3 {
+		lens, ok1 := outs[0].(*ort.Tensor[int64])
+		lg, ok2 := outs[1].(*ort.Tensor[float32])
+		if !ok1 || !ok2 {
 			for _, o := range outs {
 				if o != nil {
 					o.Destroy()
@@ -84,26 +83,18 @@ func (m *Model) Recognize(g *Gray, boxes []Box) ([]Line, error) {
 			}
 			return nil, fmt.Errorf("indra rec: unexpected output types")
 		}
-		steps := int(ids.GetShape()[1])
+		sh := lg.GetShape() // [batch, steps, classes]
+		if len(sh) != 3 || int(sh[2]) != len(m.chars)+1 {
+			for _, o := range outs {
+				o.Destroy()
+			}
+			return nil, fmt.Errorf("indra rec: logits shape %v, the vocabulary has %d classes", sh, len(m.chars)+1)
+		}
+		steps, nc := int(sh[1]), int(sh[2])
 		stride := float64(wm) / float64(max(steps, 1))
 		for k, j := range idx {
 			n := min(int(lens.GetData()[k]), steps)
-			seq := ids.GetData()[k*steps : k*steps+n]
-			pm := conf.GetData()[k*steps : k*steps+n]
-			var kept []int64
-			var steps_ []int
-			var sum float64
-			for t, id := range seq {
-				if id != 0 && (t == 0 || id != seq[t-1]) {
-					kept = append(kept, id)
-					steps_ = append(steps_, t)
-					sum += float64(pm[t])
-				}
-			}
-			c := 0.0
-			if len(kept) > 0 {
-				c = sum / float64(len(kept))
-			}
+			kept, at, c := ctcDecode(lg.GetData()[k*steps*nc:(k*steps+n)*nc], nc)
 			lines[j].Conf = c
 			if c >= minConf {
 				lines[j].Text = m.decode(kept)
@@ -114,7 +105,7 @@ func (m *Model) Recognize(g *Gray, boxes []Box) ([]Line, error) {
 				ix0 := math.Floor(b.X0 - padX*h)
 				f := (math.Ceil(b.X1+padX*h) - ix0) / float64(single[j])
 				for i, id := range kept {
-					lines[j].Toks = append(lines[j].Toks, Tok{id, ix0 + (float64(steps_[i])+0.5)*stride*f})
+					lines[j].Toks = append(lines[j].Toks, Tok{id, ix0 + (float64(at[i])+0.5)*stride*f})
 				}
 			}
 		}
@@ -123,4 +114,35 @@ func (m *Model) Recognize(g *Gray, boxes []Box) ([]Line, error) {
 		}
 	}
 	return lines, nil
+}
+
+// ctcDecode reads one line's logits (steps x nc, row-major, class 0 = blank) greedily: the best class per step,
+// repeats and blanks dropped. It returns the kept class ids, the step of each and the line confidence, the mean
+// over the kept steps of the softmax probability of the step's best class (indra-ocr 1.2.0's peak_prob).
+func ctcDecode(logits []float32, nc int) (kept []int64, at []int, conf float64) {
+	prev := -1
+	var sum float64
+	for t := 0; (t+1)*nc <= len(logits); t++ {
+		row := logits[t*nc : (t+1)*nc]
+		best := 0
+		for c := 1; c < nc; c++ {
+			if row[c] > row[best] {
+				best = c
+			}
+		}
+		if best != 0 && best != prev {
+			var z float64
+			for _, v := range row {
+				z += math.Exp(float64(v - row[best]))
+			}
+			kept = append(kept, int64(best))
+			at = append(at, t)
+			sum += 1 / z
+		}
+		prev = best
+	}
+	if len(kept) > 0 {
+		conf = sum / float64(len(kept))
+	}
+	return kept, at, conf
 }

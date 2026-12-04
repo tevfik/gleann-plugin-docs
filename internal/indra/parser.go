@@ -3,8 +3,19 @@ package indra
 import (
 	"context"
 	"image"
+	"log"
+	"math"
+	"os"
 	"strings"
 	"sync"
+	"time"
+)
+
+const (
+	// DeskewEnv set to 0 switches the skew correction off.
+	DeskewEnv = "GLEANN_INDRA_DESKEW"
+	// TimingsEnv set to 1 logs the stage times of each page.
+	TimingsEnv = "GLEANN_INDRA_TIMINGS"
 )
 
 // Parser converts page images to Markdown with the Indra models. A page is
@@ -14,6 +25,10 @@ type Parser struct {
 	m             *Model
 	mu            sync.Mutex
 	KeepFurniture bool
+	// NoDeskew skips the skew search and the page turn (default from GLEANN_INDRA_DESKEW=0).
+	NoDeskew bool
+	// LogTimings logs the stage times of each page (default from GLEANN_INDRA_TIMINGS=1).
+	LogTimings bool
 }
 
 // NewParser opens the model directory.
@@ -22,7 +37,7 @@ func NewParser(dir string, threads int) (*Parser, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Parser{m: m}, nil
+	return &Parser{m: m, NoDeskew: os.Getenv(DeskewEnv) == "0", LogTimings: os.Getenv(TimingsEnv) == "1"}, nil
 }
 
 // Close releases the ONNX sessions.
@@ -33,16 +48,34 @@ type page struct {
 	lines  []rline
 	layout *Layout
 	blocks []pageBlock
+	skew   float64 // degrees the page was turned to level its rows; boxes are on the turned page
+	w, h   int     // size of the page (the turned one is the same size)
 }
 
 func (p *Parser) read(img image.Image) (*page, error) {
+	t0 := time.Now()
 	g := FromImage(img)
+	skew := 0.0
+	if !p.NoDeskew {
+		if a := EstimateSkew(g); math.Abs(a) >= deskewMin {
+			g, skew = RotatePage(g, a), a
+		}
+	}
+	t1 := time.Now()
 	boxes, err := p.m.Detect(g)
+	t2 := time.Now()
 	if err != nil {
 		return nil, err
 	}
+	if p.LogTimings {
+		defer func() {
+			log.Printf("[indra] page %dx%d: gray+deskew %v (%.1f deg), detect %v (%d lines), recognise+order %v",
+				g.W, g.H, t1.Sub(t0).Round(time.Millisecond), skew, t2.Sub(t1).Round(time.Millisecond), len(boxes),
+				time.Since(t2).Round(time.Millisecond))
+		}()
+	}
 	if len(boxes) == 0 {
-		return &page{layout: &Layout{}}, nil
+		return &page{layout: &Layout{}, skew: skew, w: g.W, h: g.H}, nil
 	}
 	rec, err := p.m.Recognize(g, boxes)
 	if err != nil {
@@ -57,11 +90,11 @@ func (p *Parser) read(img image.Image) (*page, error) {
 		split = append(split, p.m.splitLine(raw[i], splitGap, cuts)...)
 	}
 	lines := p.m.tidyLines(split)
-	lay, err := p.m.ReadingOrder(toLines(lines), g.W, g.H)
+	lay, err := p.m.ReadingOrder(g, toLines(lines))
 	if err != nil {
 		return nil, err
 	}
-	pg := &page{lines: lines, layout: lay}
+	pg := &page{lines: lines, layout: lay, skew: skew, w: g.W, h: g.H}
 	if len(lines) >= 2 {
 		pg.blocks = pageBlocks(lines, lay)
 	}
@@ -114,7 +147,11 @@ func (p *Parser) TableBoxes(_ context.Context, img image.Image) ([]image.Rectang
 	var out []image.Rectangle
 	for _, b := range pg.blocks {
 		if b.Class == ClsTable && len(b.Lines) > 1 {
-			out = append(out, image.Rect(int(b.Box[0]), int(b.Box[1]), int(b.Box[2]+0.5), int(b.Box[3]+0.5)))
+			bx := b.Box
+			if pg.skew != 0 { // back on the page as given
+				bx = unrotateBox(bx, pg.skew, pg.w, pg.h)
+			}
+			out = append(out, image.Rect(int(bx[0]), int(bx[1]), int(bx[2]+0.5), int(bx[3]+0.5)))
 		}
 	}
 	return out, nil

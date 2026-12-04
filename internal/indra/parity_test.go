@@ -94,7 +94,7 @@ func TestParityWithPython(t *testing.T) {
 			}
 		}
 		t.Logf("%s: %d lines, max box diff %.2fpx, exact %d/%d, CER vs python %.4f", filepath.Base(f), len(lines), maxd, exact, len(lines), float64(edits)/float64(max(chars, 1)))
-		lay, err := m.ReadingOrder(lines, g.W, g.H)
+		lay, err := m.ReadingOrder(g, lines)
 		if err != nil {
 			t.Fatal(err)
 		}
