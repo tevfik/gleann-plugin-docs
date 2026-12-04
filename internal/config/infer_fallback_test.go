@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -83,4 +85,91 @@ func TestInferFallbackReachesTheEngineSettings(t *testing.T) {
 	if err != nil || s.Fallback != docparser.FallbackError {
 		t.Fatalf("%+v %v", s, err)
 	}
+}
+
+// With a stage on the server and fallback local the config knows which local files an outage needs and whether they
+// are installed; with error, or with nothing remote, there is nothing to report.
+func TestLocalFallbackFollowsTheSettingsAndTheDisk(t *testing.T) {
+	useTemp(t)
+	models := t.TempDir()
+	t.Setenv("GLEANN_DOCPARSER_MODELS", models)
+	t.Setenv("GLEANN_INDRA_MODELS", t.TempDir())
+	t.Setenv(docparser.LibEnv, filepath.Join(t.TempDir(), "libonnxruntime.so"))
+	for _, k := range []string{docparser.InferURLEnv, docparser.InferStagesEnv, docparser.InferFallbackEnv} {
+		t.Setenv(k, "")
+		os.Unsetenv(k) // an empty variable would win over the config
+	}
+	remote := &Config{InferURL: "https://a.example", InferStages: "det,rec"}
+	if got := (&Config{}).LocalFallback(); got != nil {
+		t.Errorf("nothing remote: %+v", got)
+	}
+	if got := (&Config{InferURL: "https://a.example", InferStages: "det,rec", InferFallback: "error"}).LocalFallback(); got != nil {
+		t.Errorf("error mode: %+v", got)
+	}
+	if got := (&Config{Engine: EngineTesseract, InferURL: "https://a.example"}).LocalFallback(); got != nil {
+		t.Errorf("tesseract: %+v", got)
+	}
+	f := remote.LocalFallback()
+	if f == nil || f.Ready() || f.Indra || len(f.Specs) != 2 || strings.Join(f.Missing, ",") != "ppocrv5_mobile_det.onnx,ppocrv5_latin_rec.onnx,onnxruntime" {
+		t.Fatalf("fallback = %+v", f)
+	}
+	// The environment decides over the file, like the other infer settings.
+	t.Setenv(docparser.InferFallbackEnv, "error")
+	if got := remote.LocalFallback(); got != nil {
+		t.Errorf("env error: %+v", got)
+	}
+	os.Unsetenv(docparser.InferFallbackEnv)
+
+	// Catalog: the fallback files are a set of their own, offered for an explicit download; ONNX Runtime is listed as
+	// used only for the fallback.
+	if err := Save(&Config{Completed: true, InferURL: "https://a.example", InferStages: "layout,det,rec"}); err != nil {
+		t.Fatal(err)
+	}
+	byID := map[string]settingsModel{}
+	for _, m := range Catalog().List() {
+		byID[m.ID] = settingsModel{m.Installed, m.Note}
+	}
+	if fb, ok := byID["fallback-ppocr"]; !ok || fb.installed {
+		t.Errorf("fallback set: %+v (%v)", fb, ok)
+	}
+	if ort := byID["onnxruntime"]; ort.installed || !strings.Contains(ort.note, "local fallback") {
+		t.Errorf("onnxruntime: %+v", ort)
+	}
+	// Error mode: no fallback set, and the runtime is not needed.
+	if err := Save(&Config{Completed: true, InferURL: "https://a.example", InferStages: "layout,det,rec", InferFallback: "error"}); err != nil {
+		t.Fatal(err)
+	}
+	byID = map[string]settingsModel{}
+	for _, m := range Catalog().List() {
+		byID[m.ID] = settingsModel{m.Installed, m.Note}
+	}
+	if _, ok := byID["fallback-ppocr"]; ok || !byID["onnxruntime"].installed {
+		t.Errorf("error mode catalog: %+v", byID)
+	}
+
+	// The Indra engine: the det and rec files; the order model belongs to the Indra set already.
+	if err := Save(&Config{Completed: true, Engine: EngineIndra, InferURL: "https://a.example", InferStages: "indra_det,indra_rec,indra_order"}); err != nil {
+		t.Fatal(err)
+	}
+	fi := Load().LocalFallback()
+	if fi == nil || !fi.Indra || len(fi.Specs) != 3 {
+		t.Fatalf("indra fallback = %+v", fi)
+	}
+	var ids []string
+	for _, m := range Catalog().List() {
+		ids = append(ids, m.ID)
+	}
+	if !slices.Contains(ids, "fallback-indra") {
+		t.Errorf("catalog = %v", ids)
+	}
+	for _, s := range modelSets() {
+		if s.id == "fallback-indra" && len(s.specs) != 2 {
+			t.Errorf("indra fallback set = %v", s.specs)
+		}
+	}
+}
+
+type settingsModel struct {
+	installed bool
+	note      string
 }

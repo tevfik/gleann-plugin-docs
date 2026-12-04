@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/tevfik/gleann-plugin-docs/internal/config"
+	"github.com/tevfik/gleann-plugin-docs/internal/docparser"
 )
 
 func TestStopGraceAndDrainTimeout(t *testing.T) {
@@ -80,5 +81,75 @@ func TestConfigCommandNeverPrintsTheKey(t *testing.T) {
 	out, code = capture(t, func() int { return runConfig([]string{"set", "infer_url", "https://other.example"}) })
 	if code != 0 || !strings.Contains(out, "key was removed") || config.Load().InferToken != "" {
 		t.Errorf("move: %d %q", code, out)
+	}
+}
+
+// `models list` says whether an outage of the inference server has local models to run on, and `models download`
+// is where they are fetched (explicitly).
+func TestModelsListReportsTheLocalFallback(t *testing.T) {
+	t.Setenv(config.ConfigEnv, filepath.Join(t.TempDir(), "docs.json"))
+	models := t.TempDir()
+	t.Setenv("GLEANN_DOCPARSER_MODELS", models)
+	t.Setenv("GLEANN_ORT_LIB", filepath.Join(t.TempDir(), "libonnxruntime.so"))
+	for _, k := range []string{docparser.InferURLEnv, docparser.InferStagesEnv, docparser.InferFallbackEnv} {
+		t.Setenv(k, "")
+		os.Unsetenv(k) // an empty variable would win over the config file
+	}
+	list := func() string {
+		out, code := capture(t, func() int { return runModels([]string{"list"}) })
+		if code != 0 {
+			t.Fatalf("models list: %d %s", code, out)
+		}
+		return out
+	}
+	if out := list(); strings.Contains(out, "fallback:") {
+		t.Errorf("a fallback line without a server:\n%s", out)
+	}
+	if err := config.Save(&config.Config{Completed: true, InferURL: "https://a.example", InferStages: "det,rec"}); err != nil {
+		t.Fatal(err)
+	}
+	out := list()
+	for _, want := range []string{"fallback: missing", "ppocrv5_mobile_det.onnx", "onnxruntime", "models download"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("list lacks %q:\n%s", want, out)
+		}
+	}
+	// Install the two files of the stages that run on the server (sizes only: listing does not hash) and the library.
+	p, _ := docparser.ProfileByName("latin")
+	for _, m := range docparser.FallbackSpecs(p, []string{docparser.StageDet, docparser.StageRec}) {
+		if err := os.WriteFile(filepath.Join(models, m.File), make([]byte, m.Size), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(os.Getenv("GLEANN_ORT_LIB"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if out := list(); !strings.Contains(out, "fallback: ready") {
+		t.Errorf("list does not say the fallback is ready:\n%s", out)
+	}
+	// In error mode there is no fallback to report.
+	if err := config.Save(&config.Config{Completed: true, InferURL: "https://a.example", InferStages: "det,rec", InferFallback: "error"}); err != nil {
+		t.Fatal(err)
+	}
+	if out := list(); strings.Contains(out, "fallback:") {
+		t.Errorf("a fallback line in error mode:\n%s", out)
+	}
+}
+
+func TestDownloadAddsTheFallbackFilesOfRemoteStages(t *testing.T) {
+	p, _ := docparser.ProfileByName("latin")
+	remote := []string{docparser.StageDet, docparser.StageRec}
+	have := docparser.StageModelsFor(p, remote) // layout + the character list
+	f := &config.LocalFallback{Specs: docparser.FallbackSpecs(p, remote)}
+	got := withFallbackSpecs(have, f)
+	files := map[string]bool{}
+	for _, m := range got {
+		files[m.File] = true
+	}
+	if len(got) != len(have)+2 || !files[p.Det.File] || !files[p.Rec.File] || !files[docparser.LayoutModel.File] {
+		t.Errorf("files = %v", files)
+	}
+	if again := withFallbackSpecs(got, f); len(again) != len(got) {
+		t.Errorf("a file was added twice: %d -> %d", len(got), len(again))
 	}
 }

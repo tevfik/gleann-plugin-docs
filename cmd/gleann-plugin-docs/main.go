@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -470,6 +471,20 @@ func runModels(args []string) int {
 			}
 			fmt.Printf("%-8s %-35s %10d bytes  %s\n", m.Name, m.File, m.Size, status)
 		}
+		// With a stage on the inference server and infer_fallback=local, say whether an outage has local models to run on
+		// (the files the engine looks for, not --dir).
+		if f := config.Load().LocalFallback(); f != nil && !isVLM && f.Indra == isIndra && !strings.EqualFold(*profile, "all") {
+			install := "gleann-plugin-docs models download"
+			if isIndra {
+				install += " --indra"
+			}
+			if f.Ready() {
+				fmt.Printf("fallback: ready (infer_fallback=local; %s and ONNX Runtime are installed for an outage of the server)\n", fallbackFiles(f))
+			} else {
+				fmt.Printf("fallback: missing %s (infer_fallback=local; an outage of the server fails with a 503 until they are installed: %s)\n",
+					strings.Join(f.Missing, ", "), install)
+			}
+		}
 	case "verify":
 		bad := 0
 		if !isVLM && needORT {
@@ -492,6 +507,13 @@ func runModels(args []string) int {
 			return 1
 		}
 	case "download":
+		// An explicit download also fetches the files the stages on the server would need in an outage when
+		// infer_fallback=local (never automatic: the plugin itself downloads nothing at run time).
+		if f := config.Load().LocalFallback(); f != nil && !isVLM && f.Indra == isIndra && !strings.EqualFold(*profile, "all") {
+			specs = withFallbackSpecs(specs, f)
+			needORT = true
+			fmt.Println("infer_fallback=local: also fetching the model files for the stages that run on the server, so an outage can be read on this machine")
+		}
 		if !isVLM && needORT {
 			// The ONNX models are useless without the runtime library.
 			if code := installORTRuntime(); code != 0 {
@@ -623,4 +645,24 @@ func runConfig(args []string) int {
 		fmt.Println(n)
 	}
 	return 0
+}
+
+// fallbackFiles names the model files of a local fallback for a message.
+func fallbackFiles(f *config.LocalFallback) string {
+	names := make([]string, len(f.Specs))
+	for i, s := range f.Specs {
+		names[i] = s.File
+	}
+	return strings.Join(names, ", ")
+}
+
+// withFallbackSpecs adds the model files of a local fallback to the files a setup already needs.
+func withFallbackSpecs(specs []docparser.ModelSpec, f *config.LocalFallback) []docparser.ModelSpec {
+	out := slices.Clone(specs)
+	for _, m := range f.Specs {
+		if !slices.ContainsFunc(out, func(o docparser.ModelSpec) bool { return o.File == m.File }) {
+			out = append(out, m)
+		}
+	}
+	return out
 }
