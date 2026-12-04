@@ -171,3 +171,29 @@ func TestEmbeddedPictureFailureEndsTheConversion(t *testing.T) {
 		t.Fatalf("a picture without text: md = %q, err = %v", md, err)
 	}
 }
+
+// A picture of an Office file that cannot be written for the reader (a full disk) fails the file as a failure
+// of the service; it is not skipped.
+func TestEmbeddedPictureThatCannotBeWrittenIsInternal(t *testing.T) {
+	zipPath := filepath.Join(t.TempDir(), "doc.docx")
+	f, _ := os.Create(zipPath)
+	zw := zip.NewWriter(f)
+	w, _ := zw.Create("word/media/image1.png")
+	if err := png.Encode(w, solid(400, 300)); err != nil {
+		t.Fatal(err)
+	}
+	zw.Close()
+	f.Close()
+	old, _ := tempRoot.Load().(string)
+	t.Cleanup(func() { SetTempDir(old) })
+	blocker := filepath.Join(t.TempDir(), "file")
+	if err := os.WriteFile(blocker, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	SetTempDir(filepath.Join(blocker, "sub"))
+	reads := &pageOCR{read: func(int) (string, error) { return "text", nil }}
+	md, err := (&EIFDoclingEngine{hybrid: reads}).appendEmbeddedImageText(t.Context(), "body text", zipPath, "word/media")
+	if !errors.Is(err, ErrInternal) || md != "" || reads.calls != 0 {
+		t.Fatalf("md = %q, err = %v, calls = %d", md, err, reads.calls)
+	}
+}
