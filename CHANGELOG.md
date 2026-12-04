@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [1.7.0] — 2026-12-04
+
 ### Added
 - Indra OCR engine: skew correction. A scanned page is levelled before its lines are detected: the skew is searched
   over +-45 degrees in three passes (the angles of a pass are scored in parallel) and the page is turned with a
