@@ -65,7 +65,7 @@
   stage named, nothing changes. See "Indra OCR on the server" in the README.
 
 ### Changed
-- Indra OCR engine: upgraded to Indra OCR 1.2.0 (Hugging Face tag v1.2.0, revision a04fa100e778, files pinned by
+- Indra OCR engine: upgraded to Indra OCR 1.2.0 (Hugging Face revision a04fa100e778, the "Indra OCR 1.2.0 models" commit; tag v1.2.0 carries the same files; pinned by
   SHA-256 and size). The recogniser reads the new logits output (line confidence is the softmax peak) and the
   reading-order model gets 12 x 48 line thumbnails. The 1.2.0 files replace the old ones: run
   `gleann-plugin-docs models download --indra` again; the earlier weights are not loaded any more. The licence

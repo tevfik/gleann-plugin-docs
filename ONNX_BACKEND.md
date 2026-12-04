@@ -139,7 +139,7 @@ fails the same way. Text-layer PDFs and Office files are unaffected, and the def
 [`datalab-to/indra-ocr`](https://huggingface.co/datalab-to/indra-ocr) 1.2.0 runs as three ONNX models (line
 detector, CTC recogniser, reading order; 9 MB) straight from Go, with no Python. Select it with
 `engine=indra` in the setup screen or `GLEANN_DOCLING_ONNX_ENGINE=indra`; fetch the models with
-`gleann-plugin-docs models download --indra` (Hugging Face tag v1.2.0, pinned by revision, SHA-256 and size).
+`gleann-plugin-docs models download --indra` (Hugging Face revision a04fa100e778, the "Indra OCR 1.2.0 models" commit; tag v1.2.0 carries the same files; pinned by revision, SHA-256 and size).
 Models downloaded for an earlier plugin version are the pre-1.2.0 weights: the plugin does not load them, and
 `models download --indra` fetches the 1.2.0 files over them.
 
