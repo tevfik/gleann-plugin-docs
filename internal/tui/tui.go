@@ -486,6 +486,14 @@ func (m Model) View() string {
 		}
 	}
 
+	if f := m.cfg.LocalFallback(); f != nil {
+		if f.Ready() {
+			b.WriteString("  " + SuccessBadge.Render("✓ ok      ") + "local fallback" + DescStyle.Render(" (fallback: ready; used if the inference server is unavailable)") + "\n")
+		} else {
+			b.WriteString("  " + WarnBadge.Render("⚠ missing ") + "local fallback" + DescStyle.Render(" (fallback: missing "+strings.Join(f.Missing, ", ")+"; `gleann-plugin-docs models download` installs it, nothing is downloaded by itself)") + "\n")
+		}
+	}
+
 	if m.status != "" {
 		b.WriteString("\n  " + ActiveDescStyle.Render("ℹ "+m.status) + "\n")
 	}

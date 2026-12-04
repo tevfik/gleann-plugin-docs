@@ -31,7 +31,7 @@ func modelSets() []modelSet {
 		}
 		return docparser.DefaultModels(p)
 	}
-	return []modelSet{
+	sets := []modelSet{
 		{"layout-latin", "Layout + PP-OCR (latin)", "Page parser", "latin script, includes Turkish",
 			docparser.ModelDir, layoutSet(docparser.ProfileLatin)},
 		{"layout-chinese", "Layout + PP-OCR (chinese)", "Page parser", "Chinese and English",
@@ -41,6 +41,28 @@ func modelSets() []modelSet {
 		{"indra", "Indra OCR", "Page parser", "for the indra engine",
 			indra.ModelDir, indra.ModelsFor(remoteIndra)},
 	}
+	// With fallback local, the files of the stages that run on the server are what an outage runs on: offered like
+	// any set, downloaded only when the user asks (the model list and `models download` do not do it by themselves).
+	if f := c.LocalFallback(); f != nil {
+		id, group := "fallback-ppocr", "Local fallback"
+		if f.Indra {
+			id = "fallback-indra"
+		}
+		specs := f.Specs
+		if f.Indra { // the order model and the vocabulary are in the Indra set already
+			specs = nil
+			for _, sp := range f.Specs {
+				if sp.Name != "order" {
+					specs = append(specs, sp)
+				}
+			}
+		}
+		if len(specs) > 0 {
+			sets = append(sets, modelSet{id, f.Name, group, "run when the inference server is unavailable (infer_fallback=local)",
+				func() string { return f.Dir }, specs})
+		}
+	}
+	return sets
 }
 
 // present reports whether every file of a set is on disk with its expected
@@ -74,9 +96,13 @@ func Catalog() *settings.Catalog {
 				ID: "onnxruntime", Name: "ONNX Runtime", Group: "Runtime",
 				Note: "runs the page parsers", Installed: ortErr == nil,
 			}}
-			if !docparser.NeedsONNXRuntimeFor(Load().RemoteStages()) {
+			if c := Load(); !docparser.NeedsONNXRuntimeFor(c.RemoteStages()) {
 				out[0].Note = "not needed: every stage runs on the inference server"
 				out[0].Installed = true
+				if c.LocalFallback() != nil {
+					out[0].Note = "used only when the inference server is unavailable (local fallback)"
+					out[0].Installed = ortErr == nil
+				}
 			}
 			licensed := Load().IndraLicenseAccepted
 			for _, s := range modelSets() {

@@ -246,3 +246,43 @@ func TestSetupNeedsNoONNXRuntimeWhenEveryStageIsRemote(t *testing.T) {
 		t.Error("a stage left local needs ONNX Runtime")
 	}
 }
+
+// A setup with a stage on the inference server shows whether an outage has local models to run on, and offers no
+// automatic download of them.
+func TestSetupShowsTheLocalFallback(t *testing.T) {
+	models := t.TempDir()
+	t.Setenv("GLEANN_DOCPARSER_MODELS", models)
+	t.Setenv("GLEANN_ORT_LIB", filepath.Join(t.TempDir(), "libonnxruntime.so"))
+	for _, name := range []string{docparser.InferURLEnv, docparser.InferStagesEnv, docparser.InferFallbackEnv} {
+		t.Setenv(name, "")
+		os.Unsetenv(name)
+	}
+	cfg := &config.Config{InferURL: "https://a.example", InferStages: "det,rec"}
+	m := New(cfg, Hooks{})
+	if v := m.View(); !strings.Contains(v, "local fallback") || !strings.Contains(v, "fallback: missing") || !strings.Contains(v, "ppocrv5_mobile_det.onnx") {
+		t.Errorf("view does not report the missing fallback:\n%s", v)
+	}
+	for _, s := range m.sets() {
+		for _, sp := range s.specs {
+			if sp.File == "ppocrv5_mobile_det.onnx" || sp.File == "ppocrv5_latin_rec.onnx" {
+				t.Errorf("setup would download the fallback file %s by itself", sp.File)
+			}
+		}
+	}
+	p, _ := docparser.ProfileByName("latin")
+	for _, sp := range docparser.FallbackSpecs(p, []string{docparser.StageDet, docparser.StageRec}) {
+		if err := os.WriteFile(filepath.Join(models, sp.File), make([]byte, sp.Size), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(os.Getenv("GLEANN_ORT_LIB"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if v := m.View(); !strings.Contains(v, "fallback: ready") {
+		t.Errorf("view does not report the ready fallback:\n%s", v)
+	}
+	cfg.InferFallback = "error"
+	if v := New(cfg, Hooks{}).View(); strings.Contains(v, "local fallback") {
+		t.Errorf("a fallback line in error mode:\n%s", v)
+	}
+}
