@@ -19,8 +19,9 @@ const License = "Indra OCR weights (datalab-to/indra-ocr) are under a modified O
 	"to compete with Datalab's API. Read it before you use them: " +
 	"https://huggingface.co/datalab-to/indra-ocr/blob/" + indraRev + "/LICENSE"
 
-// indraRev pins the Hugging Face revision the checksums below belong to: tag v1.2.0 of datalab-to/indra-ocr, the
-// weights the indra-ocr 1.2.0 package reads. Moving it means re-checking every checksum and size.
+// indraRev pins the Hugging Face revision the checksums below belong to: revision a04fa100e778 of
+// datalab-to/indra-ocr (the "Indra OCR 1.2.0 models" commit; tag v1.2.0 carries the same files), the weights the
+// indra-ocr 1.2.0 package reads. Moving it means re-checking every checksum and size.
 const indraRev = "a04fa100e778192aa54d040a983983c6d3ee4ce5"
 
 func spec(name, file, sha string, size int64) docparser.ModelSpec {
