@@ -96,10 +96,10 @@ func TestFallbackLogsOnStateChangeOnly(t *testing.T) {
 		prev = k.kind
 	}
 	g.srv.SetFault("")
-	if err := g.m.rem.r.Probe(context.Background()); err != nil {
+	before := stageLines(logs.String())
+	if err := g.m.rem.r.Probe(context.Background()); err != nil { // the probe that closes the circuit says every stage is back
 		t.Fatal(err)
 	}
-	before := stageLines(logs.String())
 	pages(5)
 	if got := strings.Count(logs.String(), "is back"); got < 1 || got > 3 || stageLines(logs.String())-before != got {
 		t.Fatalf("%d recovery lines:\n%s", got, logs)
