@@ -37,6 +37,7 @@ type Model struct {
 	longSide        int
 	window          int
 	hasCommands     bool // the vocabulary holds LaTeX command tokens (\\Delta)
+	thumbH, thumbW  int  // the order model's line thumbnail size (rows, columns)
 }
 
 // Open loads det.onnx, rec.onnx, order.onnx and meta.json from dir.
@@ -75,15 +76,61 @@ func Open(dir string, threads int) (*Model, error) {
 	if m.det, err = load("det.onnx", []string{"x"}, []string{"out"}); err != nil {
 		return nil, err
 	}
-	if m.rec, err = load("rec.onnx", []string{"x", "widths"}, []string{"ids", "conf", "lengths"}); err != nil {
+	// onnxruntime_go does not check output names when it makes a session: read them first, so a pre-1.2.0
+	// recogniser fails here and not on the first page.
+	if _, outs, err := ort.GetInputOutputInfo(filepath.Join(dir, "rec.onnx")); err != nil {
+		m.Close()
+		return nil, fmt.Errorf("indra rec.onnx: %w", err)
+	} else if err := checkRecOutputs(outs); err != nil {
 		m.Close()
 		return nil, err
 	}
-	if m.order, err = load("order.onnx", []string{"feats", "mask"}, []string{"a", "cls", "same"}); err != nil {
+	if m.rec, err = load("rec.onnx", []string{"x", "widths"}, []string{"lengths", "logits"}); err != nil {
+		m.Close()
+		return nil, fmt.Errorf("indra rec.onnx: %w", err)
+	}
+	// The 1.2.0 order model reads line thumbnails next to the line features.
+	ins, _, err := ort.GetInputOutputInfo(filepath.Join(dir, "order.onnx"))
+	if err != nil {
+		m.Close()
+		return nil, fmt.Errorf("indra order.onnx: %w", err)
+	}
+	if m.thumbH, m.thumbW, err = thumbShape(ins); err != nil {
+		m.Close()
+		return nil, err
+	}
+	if m.order, err = load("order.onnx", []string{"feats", "mask", "thumbs", "has_img"}, []string{"a", "cls", "same"}); err != nil {
 		m.Close()
 		return nil, err
 	}
 	return m, nil
+}
+
+const redownload = "run gleann-plugin-docs models download --indra to fetch the 1.2.0 files"
+
+// checkRecOutputs requires the 1.2.0 recogniser's [batch, steps, classes] logits output.
+func checkRecOutputs(outs []ort.InputOutputInfo) error {
+	for _, o := range outs {
+		if o.Name == "logits" && len(o.Dimensions) == 3 {
+			return nil
+		}
+	}
+	return fmt.Errorf("indra rec.onnx has no logits output: the 1.2.0 recogniser is needed (%s)", redownload)
+}
+
+// thumbShape reads the order model's thumbs input, [batch, lines, 1, rows, columns], and returns rows and columns.
+func thumbShape(ins []ort.InputOutputInfo) (h, w int, err error) {
+	for _, in := range ins {
+		if in.Name != "thumbs" {
+			continue
+		}
+		d := in.Dimensions
+		if len(d) != 5 || d[2] != 1 || d[3] <= 0 || d[4] <= 0 {
+			return 0, 0, fmt.Errorf("indra order.onnx: thumbs input has dimensions %v, want [batch, lines, 1, rows, columns] (%s)", d, redownload)
+		}
+		return int(d[3]), int(d[4]), nil
+	}
+	return 0, 0, fmt.Errorf("indra order.onnx has no thumbs input: the 1.2.0 order model is needed (%s)", redownload)
 }
 
 // Close releases the sessions.

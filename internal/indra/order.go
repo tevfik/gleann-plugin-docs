@@ -109,8 +109,40 @@ type Layout struct {
 	Same  []float32
 }
 
-// ReadingOrder groups the lines into blocks and orders blocks and lines.
-func (m *Model) ReadingOrder(lines []Line, pw, ph int) (*Layout, error) {
+// lineThumbs is indra-ocr 1.2.0's line_thumbs: per line its box with a quarter line height above and below,
+// scaled bilinearly to th rows with its aspect kept up to tw columns (a wider line is squeezed to tw, a narrower one
+// leaves the rest of the row blank), ink = 1, laid out as [n][th][tw].
+func lineThumbs(g *Gray, lines []Line, th, tw int) []float32 {
+	const ctx = 0.25
+	out := make([]float32, len(lines)*th*tw)
+	for i, l := range lines {
+		b := l.Box
+		h := math.Max(2, b.Y1-b.Y0)
+		y0, y1 := int(math.Max(0, b.Y0-ctx*h)), int(math.Min(float64(g.H), b.Y1+ctx*h))
+		x0, x1 := int(math.Max(0, b.X0)), int(math.Min(float64(g.W), b.X1))
+		if y1-y0 < 2 || x1-x0 < 1 {
+			continue
+		}
+		crop := &Gray{W: x1 - x0, H: y1 - y0, Pix: make([]uint8, (x1-x0)*(y1-y0))}
+		for y := y0; y < y1; y++ {
+			copy(crop.Pix[(y-y0)*crop.W:(y-y0+1)*crop.W], g.Pix[y*g.W+x0:y*g.W+x1])
+		}
+		w := max(1, min(tw, roundEven(float64(crop.W)*float64(th)/float64(crop.H))))
+		r := crop.Resize(w, th, false)
+		t := out[i*th*tw : (i+1)*th*tw]
+		for y := 0; y < th; y++ {
+			for x := 0; x < w; x++ {
+				t[y*tw+x] = (255 - float32(r.Pix[y*w+x])) / 255
+			}
+		}
+	}
+	return out
+}
+
+// ReadingOrder groups the lines into blocks and orders blocks and lines. g is the page the line boxes are on:
+// the 1.2.0 order model also looks at each line's thumbnail.
+func (m *Model) ReadingOrder(g *Gray, lines []Line) (*Layout, error) {
+	pw, ph := g.W, g.H
 	n := len(lines)
 	if n < 2 {
 		return &Layout{N: n, Order: make([]int, n)}, nil
@@ -130,8 +162,22 @@ func (m *Model) ReadingOrder(lines []Line, pw, ph int) (*Layout, error) {
 		return nil, err
 	}
 	defer mt.Destroy()
+	tt, err := ort.NewTensor(ort.NewShape(1, int64(n), 1, int64(m.thumbH), int64(m.thumbW)), lineThumbs(g, lines, m.thumbH, m.thumbW))
+	if err != nil {
+		return nil, err
+	}
+	defer tt.Destroy()
+	ones := make([]float32, n) // every line has its thumbnail
+	for i := range ones {
+		ones[i] = 1
+	}
+	ht, err := ort.NewTensor(ort.NewShape(1, int64(n)), ones)
+	if err != nil {
+		return nil, err
+	}
+	defer ht.Destroy()
 	outs := []ort.Value{nil, nil, nil}
-	if err := m.order.Run([]ort.Value{ft, mt}, outs); err != nil {
+	if err := m.order.Run([]ort.Value{ft, mt, tt, ht}, outs); err != nil {
 		return nil, fmt.Errorf("indra order: %w", err)
 	}
 	defer func() {
