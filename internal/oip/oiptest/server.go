@@ -50,6 +50,13 @@ type Server struct {
 	gone map[string]bool
 }
 
+// SetModel replaces (or adds) a model while the server runs, as a rollout that swaps what a name serves does.
+func (s *Server) SetModel(name string, m *Model) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.Models[name] = m
+}
+
 // SetFault makes the server misbehave the way a misconfigured one does, until SetFault("") undoes it:
 //
 //	unauthorized    every request answers 401
@@ -173,7 +180,9 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 		key += "@" + parts[1]
 		parts = parts[2:]
 	}
+	s.mu.Lock()
 	m := s.Models[key]
+	s.mu.Unlock()
 	if s.isGone(key) {
 		m = nil
 	}
