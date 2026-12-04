@@ -57,6 +57,15 @@
   raster images over at least half of the page with a thin text layer (under 250 characters), or no text at all.
   A real cover page or short last page without a page-sized picture keeps its text and is not read. See
   ONNX_BACKEND.md. Without `pdfimages`/`pdfinfo` the old 20-character rule applies.
+- A scanned PDF page whose text layer is a few words (a stamped title, a header) or a footer block was taken for a text
+  page and never read by OCR, so the upload succeeded with most of the page missing. A page is now a scan when it has
+  no text, or when raster images (images, 1-bit stencils and inline images count) cover at least half of it and its text
+  blocks cover under 35% of it, whatever the number of characters. A real cover page or short last page without a
+  page-sized picture keeps its text and is not read; neither does a dense text page over a background picture. A page
+  read as a scan keeps its text layer when OCR reads nothing or less (next to the reading), and when OCR fails on a
+  substantial layer (250 characters or more). `pdfinfo`, `pdfimages` and `pdftotext -bbox-layout` run with a 30 s
+  deadline and an output cap; when one fails the old 20-character rule applies to that document and the log says so.
+  A scan that covers under half of its page is still not detected. See ONNX_BACKEND.md.
 - A scanned page, or a picture in an Office file, that a stage failed to read no longer disappears from a successful
   conversion. A local fallback that opens and then fails to run is a 503; any other failure (a malformed answer, an
   Indra page over the order limit without a local order model, a failed render) is a 422 naming the page. The
@@ -65,13 +74,17 @@
   `/health` request).
 
 ### Changed
-- Status codes by whose fault a failed read is. 422 stays for "this document cannot be read": a damaged PDF (pdftoppm
-  exit 1 to 3), a malformed answer, a stage that answers 4xx for the input (this includes a standalone picture, which
-  used to give 500), a page over the order limit, a picture that does not decode. A failure of the service is now 500
-  (`ErrInternal`): a VLM that cannot load, a full disk, a pdftoppm that crashed, a local model that fails to run in an
-  all-local setup. A 5xx of the inference server is 503. They used to answer 422 for any untyped failure.
+- Status codes by whose fault a failed read is. 422 stays for "this document cannot be read": a damaged PDF, a stage that answers 400, 413, 415 or 422 for the
+  input (this includes a standalone picture, which used to give 500), a picture that does not decode. A failure of the
+  service is now 500 (`ErrInternal`): a VLM that cannot load, a full disk (pdftoppm is judged by its message, not only
+  its exit code, and a page image that does not decode is the renderer's), a pdftoppm that crashed, a converter killed
+  by a signal, a local model that fails to run in an all-local setup, a stage that answers 405 or 409. A failure of
+  the inference server is 503, so that a client retries: a 5xx or 408, an answer that is not what the request asks
+  for (not JSON, a missing output, the wrong model), an Indra page over the order limit with no local order model.
+  They used to answer 422 for any untyped failure.
 - Error bodies name files, not directories: every absolute path (models, the ONNX Runtime library, spooled uploads,
-  tools) is cut to its file name in the HTTP error body, not only temporary directories. The log keeps the full path.
+  tools; Unix, `~/`, `file://`, Windows drive and UNC paths, with spaces) is cut to its file name in the HTTP error
+  body, not only temporary directories. URL paths of the inference server stay. The log keeps the full path.
 - With `local`, a refused key, a redirect or a model mismatch is also read on the local models, so such a
   misconfiguration no longer fails conversions: watch `/health` (`degraded`, `stage_state`) and the `[infer]` log lines.
   The fallback uses this machine's CPU and memory, and the local sessions are closed again after `infer_fallback_idle` (default 10 minutes) without a page. Like other

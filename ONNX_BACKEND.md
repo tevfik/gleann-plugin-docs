@@ -209,19 +209,39 @@ Three behaviours exist because measurements showed the layout model alone loses 
 
 ## Which PDF pages are read as scans
 
-A character count cannot tell a scan from a text page: a scanned page with a stamped title or a header has a short
-text layer, and so does a real cover page or a short last page. What separates them is the picture. A scan is a
-raster image (or a few strips of one) that covers the page; a text page carries no such image. A PDF page goes to
-the page reader when
+A character count cannot tell a scan from a text page: a scanned page with a stamped title, a header or a footer
+block has a short or partial text layer, and so does a real cover page or a short last page. Two measures separate
+them: a scan is a raster image (or a few strips of one) that covers the page, and its text layer covers only a small
+part of it. A PDF page goes to the page reader when
 
 - it has no text layer at all, or
-- raster images cover at least half of the page and the text layer holds fewer than 250 non-space characters
-  (a scan with a dense OCR layer, or a page with a background picture and real body text, keeps its layer).
+- raster images cover at least 50% of the page **and** the text blocks of its layer cover less than 35% of the page,
+  whatever the number of characters.
 
-The image area comes from `pdfimages -list` (pixels over the resolution they are drawn at) and the page size from
-`pdfinfo`; both are in poppler-utils next to `pdftotext`. If either fails, the old rule applies: fewer than 20
-non-space characters means a scan. A page with a text layer and a picture that nothing can read (no OCR, no VLM)
-keeps its text layer. The rule is in `internal/engine/pdfscan.go`.
+The 35% comes from what pages look like: a dense text page has blocks over 50-60% of it, a footer, stamp, signature
+or Bates block under 10%, a slide with a few bullets over a photo about 20%. A scan with a 300-character footer is
+read; a dense text page over a background picture is not; a cover page or short last page without a page-sized
+picture is never read, however short.
+
+The numbers come from three poppler-utils tools (next to `pdftotext`): `pdfimages -list` (images and 1-bit
+stencils, as CCITT and JBIG2 scanners write them, and inline images; pixels over the resolution they are drawn at),
+`pdfinfo` (page size) and `pdftotext -bbox-layout` (text blocks, only run when a page has a full-page picture and
+some text). They run with a 30 s deadline and an output cap (4 MB for the image list), because a small PDF can make
+`pdfimages` print hundreds of megabytes. When one fails or is cut, the figure is unknown and the document logs it
+once: with the picture figure unknown, fewer than 20 non-space characters mean a scan (the old rule); with only the
+text blocks unknown, a page under a full-page picture is a scan below 250 characters.
+
+What happens to the text layer of a page that is read as a scan:
+
+- OCR reads nothing, or less than the layer holds: the layer is kept (next to the reading when there is one), so a
+  slide with real text over a photo is never emptied and a footer is never lost beside a partial reading.
+- OCR fails and the layer is substantial (250 characters or more): the layer is kept and the failure logged, so the
+  page reads as it did before OCR was asked for. A thinner layer (a title, a header) ends the conversion with the
+  class of the failure. An outage always ends it, because it is retryable.
+- Nothing can read pages (no OCR, no VLM): the text layer is kept.
+
+Not detected: a scan that covers under half of its page (a receipt or an ID card placed on an A4 sheet) with a short
+typed caption is taken for a text page, as it was before. The rule is in `internal/engine/pdfscan.go`.
 
 ## Models
 

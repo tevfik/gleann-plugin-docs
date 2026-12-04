@@ -29,9 +29,14 @@ func TestPageFailureByCause(t *testing.T) {
 	}{
 		{"stage says the input is bad", &oip.StatusError{Code: 400, Msg: "bad tensor"}, ErrPageUnreadable},
 		{"stage refuses the shape", &oip.StatusError{Code: 422}, ErrPageUnreadable},
-		{"malformed answer", fmt.Errorf("det: %w: output is missing", oip.ErrBadResponse), ErrPageUnreadable},
-		{"answer too large", fmt.Errorf("det: %w", oip.ErrResponseTooLarge), ErrPageUnreadable},
-		{"over the order limit", fmt.Errorf("%w: 900 lines are over what the server orders: %w", indra.ErrOrderLimit, errors.New("no local model")), ErrPageUnreadable},
+		{"stage refuses the payload size", &oip.StatusError{Code: 413}, ErrPageUnreadable},
+		{"stage refuses the media type", &oip.StatusError{Code: 415}, ErrPageUnreadable},
+		{"stage times the request out", &oip.StatusError{Code: 408}, ErrBackendUnavailable},
+		{"stage does not know the method", &oip.StatusError{Code: 405}, ErrInternal},
+		{"stage reports a conflict", &oip.StatusError{Code: 409}, ErrInternal},
+		{"malformed answer: a fault of the server", fmt.Errorf("det: %w: output is missing", oip.ErrBadResponse), ErrBackendUnavailable},
+		{"answer too large: a fault of the server", fmt.Errorf("det: %w", oip.ErrResponseTooLarge), ErrBackendUnavailable},
+		{"over the order limit, no local order model", fmt.Errorf("%w: 900 lines are over what the server orders: %w", indra.ErrOrderLimit, errors.New("ort: cannot open the order model")), ErrBackendUnavailable},
 		{"picture does not decode", fmt.Errorf("decoding: %w", image.ErrFormat), ErrPageUnreadable},
 		{"truncated picture", io.ErrUnexpectedEOF, ErrPageUnreadable},
 		{"the stage has a model error", &oip.StatusError{Code: 500, Msg: "model crashed"}, ErrBackendUnavailable},
@@ -47,7 +52,7 @@ func TestPageFailureByCause(t *testing.T) {
 			t.Errorf("%s: %v is not %v", c.name, got, c.want)
 		}
 		// Never in a class of a different fault.
-		for _, other := range []error{ErrPageUnreadable, ErrInternal} {
+		for _, other := range []error{ErrPageUnreadable, ErrInternal, ErrBackendUnavailable} {
 			if other != c.want && errors.Is(got, other) {
 				t.Errorf("%s: %v is also %v", c.name, got, other)
 			}
@@ -110,12 +115,12 @@ func TestRenderFailureByCause(t *testing.T) {
 			}
 		})
 	}
-	if err := renderError(t.Context(), fmt.Errorf("run: %w", exec.ErrNotFound)); !errors.Is(err, ErrBackendUnavailable) {
+	if err := renderError(t.Context(), fmt.Errorf("run: %w", exec.ErrNotFound), ""); !errors.Is(err, ErrBackendUnavailable) {
 		t.Errorf("a missing pdftoppm: %v", err)
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if err := renderError(ctx, errors.New("signal: killed")); !errors.Is(err, context.Canceled) {
+	if err := renderError(ctx, errors.New("signal: killed"), ""); !errors.Is(err, context.Canceled) {
 		t.Errorf("a cancelled render: %v", err)
 	}
 }
@@ -188,4 +193,82 @@ func jpegOf(t *testing.T, pngData []byte) []byte {
 		t.Fatal(err)
 	}
 	return []byte(b.String())
+}
+
+// A full disk is the service's, however pdftoppm says so: a write failure exits 1 like a PDF that cannot be
+// opened, or exits 0 with an empty page image. The poppler exit codes are not relied on.
+func TestRenderWriteFailureIsInternal(t *testing.T) {
+	cases := []struct {
+		name, body string
+		want, not  error
+	}{
+		{"could not write, exit 1", `echo "I/O Error: Could not write image to /tmp/x/page-1.png; exiting" >&2; exit 1`, ErrInternal, ErrCorruptInput},
+		{"no space, exit 1", `echo "Error: No space left on device" >&2; exit 1`, ErrInternal, ErrCorruptInput},
+		{"exit 2: the output cannot be opened", `exit 2`, ErrInternal, ErrCorruptInput},
+		{"exit 99: other", `exit 99`, ErrInternal, ErrCorruptInput},
+		{"empty image, exit 0", `for last; do :; done; : > "${last}-1.png"`, ErrInternal, ErrCorruptInput},
+		{"cut image, exit 0", `for last; do :; done; printf '\211PNG\r\n' > "${last}-1.png"`, ErrInternal, ErrCorruptInput},
+		{"the PDF cannot be opened, exit 1", `echo "Syntax Error: Couldn't read xref table" >&2; exit 1`, ErrCorruptInput, ErrInternal},
+		{"permissions, exit 3", `echo "Error: Incorrect password" >&2; exit 3`, ErrCorruptInput, ErrInternal},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			pdf := layeredPDF(t, digitalText, "")
+			fakePdftoppm(t, c.body)
+			t.Setenv("GLEANN_DOCLING_VLM", "0")
+			_, _, err := (&EIFDoclingEngine{hybrid: &pageOCR{read: func(int) (string, error) { return "x", nil }}}).Convert(t.Context(), pdf)
+			if !errors.Is(err, c.want) || errors.Is(err, c.not) || errors.Is(err, ErrPageUnreadable) {
+				t.Fatalf("err = %v; want %v only", err, c.want)
+			}
+		})
+	}
+}
+
+// A rendered image over the pixel budget stays 413 (ErrTooLarge), not a failure of the service.
+func TestRenderedImageTooLargeStaysTooLarge(t *testing.T) {
+	pdf := layeredPDF(t, digitalText, "")
+	t.Setenv("GLEANN_DOCS_MAX_PIXELS", "10")
+	t.Setenv("GLEANN_DOCLING_VLM", "0")
+	_, _, err := (&EIFDoclingEngine{hybrid: &pageOCR{read: func(int) (string, error) { return "x", nil }}}).Convert(t.Context(), pdf)
+	if !errors.Is(err, ErrTooLarge) || errors.Is(err, ErrInternal) {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+// A picture the client sent that does not decode is still the client's: 422.
+func TestUserPictureThatDoesNotDecodeIsCorruptInput(t *testing.T) {
+	notAPicture := filepath.Join(t.TempDir(), "x.png")
+	if err := os.WriteFile(notAPicture, []byte("this is not a png"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := (&EIFDoclingEngine{}).Convert(t.Context(), notAPicture); !errors.Is(err, ErrCorruptInput) || errors.Is(err, ErrInternal) {
+		t.Errorf("err = %v", err)
+	}
+}
+
+// "neither OCR nor the VLM is available" is a missing backend (503) on every route.
+func TestAllVLMRouteWithoutReaderIsUnavailable(t *testing.T) {
+	pdf := layeredPDF(t, "", "")
+	t.Setenv("GLEANN_DOCLING_FORCE_VLM", "1")
+	t.Setenv("GLEANN_DOCLING_VLM", "0")
+	_, _, err := (&EIFDoclingEngine{}).Convert(t.Context(), pdf)
+	if !errors.Is(err, ErrBackendUnavailable) {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+// A converter killed by a signal (out of memory, a crash) is a failure of the service, not damaged input; one that
+// exits with a code stays input it could not read.
+func TestClassifyErrorChildKilledBySignal(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell")
+	}
+	killed := exec.Command("sh", "-c", "kill -9 $$").Run()
+	exited := exec.Command("sh", "-c", "exit 3").Run()
+	if got := classifyError(killed); !errors.Is(got, ErrInternal) || errors.Is(got, ErrCorruptInput) {
+		t.Errorf("killed: %v", got)
+	}
+	if got := classifyError(exited); !errors.Is(got, ErrCorruptInput) {
+		t.Errorf("exit 3: %v", got)
+	}
 }

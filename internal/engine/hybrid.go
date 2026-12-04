@@ -283,16 +283,20 @@ func fatalOCR(err error) bool {
 // error that ends the conversion, by whose fault it is:
 //   - an unavailable server or tesseract stays as it is (503), as do typed
 //     errors and a cancelled context;
-//   - a failure that belongs to this document (a malformed answer, a refusal of
-//     the input by the stage with a 4xx, a page over what a stage takes, a
-//     picture that does not decode) becomes ErrPageUnreadable (422), naming
-//     the page;
-//   - a 5xx of the inference server is ErrBackendUnavailable (503);
+//   - a failure that belongs to this document becomes ErrPageUnreadable (422),
+//     naming the page: a stage that answers 400, 413, 415 or 422 for the input,
+//     or a picture that does not decode;
+//   - a failure of the inference server is ErrBackendUnavailable (503): a 5xx
+//     or 408, an answer that does not match the request (not JSON, a missing
+//     output, the wrong model, over the bound it implies), and a page with more
+//     lines than the order stage takes when no local order model can read it.
+//     A client that retries later may get through; 422 would mark a good
+//     document as unreadable for good;
 //   - anything else (a VLM that cannot load, a full disk, a crashed pdftoppm,
-//     a local model that fails to run) is ErrInternal (500).
+//     a local model that fails to run, a stage that answers 405 or 409) is
+//     ErrInternal (500).
 //
-// A page with a usable text layer does not come here: it keeps its text when a
-// stage fails.
+// A page with a usable text layer does not always come here: see layerSurvives.
 func pageFailure(err error, what string) error {
 	switch {
 	case err == nil:
@@ -303,28 +307,37 @@ func pageFailure(err error, what string) error {
 		return err
 	case documentFault(err):
 		return fmt.Errorf("%w: %s: %w", ErrPageUnreadable, what, err)
-	}
-	var se *oip.StatusError
-	if errors.As(err, &se) && se.Code >= 500 {
+	case serverFault(err):
 		return fmt.Errorf("%w: %s: %w", ErrBackendUnavailable, what, err)
 	}
 	return fmt.Errorf("%w: %s: %w", ErrInternal, what, err)
 }
 
 // documentFault reports a reading failure that the document causes: the stage
-// says the input is bad (4xx), answers with something that does not match the
-// request, the page has more lines than the order stage takes, or the picture
-// is not a decodable image.
+// says the input is bad, or the picture is not a decodable image.
 func documentFault(err error) bool {
 	var se *oip.StatusError
 	switch {
 	case errors.As(err, &se):
-		return se.Code >= 400 && se.Code < 500
-	case errors.Is(err, oip.ErrBadResponse), errors.Is(err, oip.ErrResponseTooLarge), errors.Is(err, indra.ErrOrderLimit),
-		errors.Is(err, image.ErrFormat), errors.Is(err, io.ErrUnexpectedEOF):
+		switch se.Code {
+		case 400, 413, 415, 422:
+			return true
+		}
+		return false
+	case errors.Is(err, image.ErrFormat), errors.Is(err, io.ErrUnexpectedEOF):
 		return true
 	}
 	return false
+}
+
+// serverFault reports a failure of the inference server that a later attempt
+// may not meet (see pageFailure).
+func serverFault(err error) bool {
+	var se *oip.StatusError
+	if errors.As(err, &se) {
+		return se.Code >= 500 || se.Code == 408
+	}
+	return errors.Is(err, oip.ErrBadResponse) || errors.Is(err, oip.ErrResponseTooLarge) || errors.Is(err, indra.ErrOrderLimit)
 }
 
 // canReadScanned reports whether pages without a text layer can be read at all.

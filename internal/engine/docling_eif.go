@@ -612,21 +612,44 @@ func renderPDFPages(ctx context.Context, pdfPath string, first, last int) ([]str
 	return renderPDFPagesDPI(ctx, pdfPath, first, last, 150)
 }
 
-// renderError classifies a failed pdftoppm run: it exits 1 to 3 when the PDF
-// cannot be opened, parsed or rendered (the document), a missing binary is a
-// missing backend, a cancelled request keeps its context error, and a child
-// that was killed or could not start is a failure of the service.
-func renderError(ctx context.Context, err error) error {
+// renderError classifies a failed pdftoppm run. A cancelled request keeps its
+// context error and a missing binary is a missing backend. Otherwise stderr
+// comes before the exit code, which poppler does not keep to its manual: a
+// write failure ("Could not write image", a full disk) exits 1 like a PDF that
+// cannot be opened, and is the service's. Exit 1 without such a message (the
+// PDF cannot be opened or parsed) and 3 (permissions) are the document's; a
+// killed child, an output file that cannot be opened (2), a bad page range (99)
+// and anything else are the service's.
+func renderError(ctx context.Context, err error, stderr string) error {
 	var exitErr *exec.ExitError
+	low := strings.ToLower(stderr)
+	if m := strings.TrimSpace(stderr); m != "" {
+		if len(m) > 200 {
+			m = m[:200]
+		}
+		err = fmt.Errorf("%w (%s)", err, strings.NewReplacer("\n", " ", "\r", " ").Replace(m))
+	}
 	switch {
 	case ctx.Err() != nil:
 		return fmt.Errorf("pdf rendering failed: %w: %w", ctx.Err(), err)
 	case errors.Is(err, exec.ErrNotFound):
 		return fmt.Errorf("pdf rendering failed: %w: %w", ErrBackendUnavailable, err)
-	case errors.As(err, &exitErr) && exitErr.ExitCode() >= 1 && exitErr.ExitCode() <= 3:
+	case writeFailure(low):
+		return fmt.Errorf("pdf rendering failed: %w: %w", ErrInternal, err)
+	case errors.As(err, &exitErr) && (exitErr.ExitCode() == 1 || exitErr.ExitCode() == 3):
 		return fmt.Errorf("pdf rendering failed: %w: %w", ErrCorruptInput, err)
 	}
 	return fmt.Errorf("pdf rendering failed: %w: %w", ErrInternal, err)
+}
+
+// writeFailure reports a pdftoppm message about the output side.
+func writeFailure(lowerStderr string) bool {
+	for _, m := range []string{"could not write", "couldn't write", "no space", "disk full", "disk quota", "read-only file system", "permission denied", "input/output error"} {
+		if strings.Contains(lowerStderr, m) {
+			return true
+		}
+	}
+	return false
 }
 
 // renderPDFPagesDPI is renderPDFPages at an explicit resolution.
@@ -642,9 +665,12 @@ func renderPDFPagesDPI(ctx context.Context, pdfPath string, first, last, dpi int
 		args = append(args, "-f", strconv.Itoa(first), "-l", strconv.Itoa(last))
 	}
 	args = append(args, pdfPath, filepath.Join(tmpDir, "page"))
-	if err := exec.CommandContext(ctx, "pdftoppm", args...).Run(); err != nil {
+	cmd := exec.CommandContext(ctx, "pdftoppm", args...)
+	var stderr limitedBuffer
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
 		cleanup()
-		return nil, func() {}, renderError(ctx, err)
+		return nil, func() {}, renderError(ctx, err, stderr.String())
 	}
 
 	matches, _ := filepath.Glob(filepath.Join(tmpDir, "page-*.png"))
@@ -657,7 +683,13 @@ func renderPDFPagesDPI(ctx context.Context, pdfPath string, first, last, dpi int
 	for _, m := range matches {
 		if err := checkImageFile(m); err != nil {
 			cleanup()
-			return nil, func() {}, err
+			if errors.Is(err, ErrTooLarge) {
+				return nil, func() {}, err
+			}
+			// pdftoppm wrote this file, the client did not: an empty or cut
+			// image is a write that failed (a full disk exits 0 sometimes). The
+			// cause is kept as text so it does not make the error corrupt input.
+			return nil, func() {}, fmt.Errorf("%w: pdftoppm wrote a page image that cannot be read: %v", ErrInternal, err)
 		}
 	}
 	return matches, cleanup, nil
@@ -699,7 +731,7 @@ func (e *EIFDoclingEngine) convertPDF(ctx context.Context, pdfPath string) (stri
 	}
 
 	// Which pages are scans: by what covers the page, not by a character count.
-	scanned := pdfPageScanned(pages, pdfImageCoverage(ctx, pdfPath, len(pages)))
+	scanned := pdfScannedPages(ctx, pdfPath, pages)
 	// A page with thin text and a picture that nothing can read keeps its text.
 	readable := e.canReadScanned()
 	needsOCR := func(i int) bool {
@@ -738,8 +770,14 @@ func (e *EIFDoclingEngine) convertPDF(ctx context.Context, pdfPath string) (stri
 						return "", 0, ctx.Err()
 					}
 					log.Printf("[docling-eif] warning: failed page %d: %v", idx+1, errs[k])
-					return "", 0, pageFailure(errs[k], fmt.Sprintf("OCR failed on page %d of %s", idx+1, filepath.Base(pdfPath)))
+					if layerSurvives(pages[idx], errs[k]) {
+						logLayerKept(pdfPath, idx+1, errs[k])
+						mds[k] = ""
+					} else {
+						return "", 0, pageFailure(errs[k], fmt.Sprintf("OCR failed on page %d of %s", idx+1, filepath.Base(pdfPath)))
+					}
 				}
+				mds[k] = mergeLayer(pages[idx], mds[k])
 				if err := chargeText(ob, mds[k]); err != nil {
 					return "", 0, err
 				}
@@ -781,8 +819,13 @@ func (e *EIFDoclingEngine) convertPDF(ctx context.Context, pdfPath string) (stri
 		}
 		if err != nil {
 			log.Printf("[docling-eif] warning: failed page %d: %v", i+1, err)
-			return "", 0, pageFailure(err, fmt.Sprintf("OCR failed on page %d of %s", i+1, filepath.Base(pdfPath)))
+			if !layerSurvives(t, err) {
+				return "", 0, pageFailure(err, fmt.Sprintf("OCR failed on page %d of %s", i+1, filepath.Base(pdfPath)))
+			}
+			logLayerKept(pdfPath, i+1, err)
+			md = ""
 		}
+		md = mergeLayer(t, md)
 		if err := chargeText(ob, md); err != nil {
 			return "", 0, err
 		}
@@ -853,7 +896,7 @@ func (e *EIFDoclingEngine) readDigitalPage(ctx context.Context, pdfPath string, 
 func (e *EIFDoclingEngine) convertPDFAllVLM(ctx context.Context, pdfPath string) (string, int, error) {
 	_, ob := budgetFrom(ctx)
 	if !e.canReadScanned() {
-		return "", 0, fmt.Errorf("cannot read %s: no text layer available and neither OCR nor the VLM is available (set GLEANN_DOCLING_ONNX=1 or GLEANN_DOCLING_VLM=1)", filepath.Base(pdfPath))
+		return "", 0, fmt.Errorf("%w: cannot read %s: no text layer available and neither OCR nor the VLM is available (set GLEANN_DOCLING_ONNX=1 or GLEANN_DOCLING_VLM=1)", ErrBackendUnavailable, filepath.Base(pdfPath))
 	}
 
 	imgs, cleanup, err := renderPDFPagesDPI(ctx, pdfPath, 0, 0, e.pageDPI())
