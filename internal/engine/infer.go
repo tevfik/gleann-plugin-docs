@@ -104,7 +104,7 @@ func (e *EIFDoclingEngine) remote() *docparser.Remote {
 // explainOutage tells an operator, in the message of an outage, why no local model took over when infer_fallback is
 // error. (With local, the error already names the stage, the missing file and the remote error.)
 func (e *EIFDoclingEngine) explainOutage(err error) error {
-	if !errors.Is(err, oip.ErrInferUnavailable) {
+	if !errors.Is(err, oip.ErrInferUnavailable) || strings.Contains(err.Error(), "infer_fallback=error") { // legacy Office files convert twice
 		return err
 	}
 	if r := e.remote(); r != nil && r.Fallback() == docparser.FallbackError {

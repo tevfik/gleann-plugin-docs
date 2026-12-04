@@ -259,6 +259,10 @@ func TestSetupShowsTheLocalFallback(t *testing.T) {
 	}
 	cfg := &config.Config{InferURL: "https://a.example", InferStages: "det,rec"}
 	m := New(cfg, Hooks{})
+	if v := New(&config.Config{InferURL: "https://a.example"}, Hooks{}).View(); strings.Contains(v, "libonnxruntime not needed") ||
+		!strings.Contains(v, "needed only for the local fallback") {
+		t.Errorf("every stage is remote: the screen contradicts the fallback line:\n%s", v)
+	}
 	if v := m.View(); !strings.Contains(v, "local fallback") || !strings.Contains(v, "fallback: missing") || !strings.Contains(v, "ppocrv5_mobile_det.onnx") {
 		t.Errorf("view does not report the missing fallback:\n%s", v)
 	}

@@ -231,9 +231,10 @@ func FallbackSpecs(p OCRProfile, remote []string) []ModelSpec {
 }
 
 // FallbackMissing returns what the local fallback lacks: the files of specs that
-// are not in dir (or have another size than expected: a partial download) and,
-// when needORT, ONNX Runtime. It reads nothing and never downloads; an empty
-// result means the fallback can start. dir "" is ModelDir().
+// are not in dir and, when needORT, ONNX Runtime. It only stats files (the
+// models are not checksummed: an image may ship its own weights, and a
+// download only renames a verified file into place) and never downloads; an
+// empty result means the fallback can start. dir "" is ModelDir().
 func FallbackMissing(dir string, specs []ModelSpec, needORT bool) []string {
 	if dir == "" {
 		dir = ModelDir()
@@ -243,8 +244,7 @@ func FallbackMissing(dir string, specs []ModelSpec, needORT bool) []string {
 		if _, ok := embeddedModel(s.File); ok {
 			continue
 		}
-		fi, err := os.Stat(filepath.Join(dir, s.File))
-		if err != nil || (s.Size > 0 && fi.Size() != s.Size) {
+		if _, err := os.Stat(filepath.Join(dir, s.File)); err != nil {
 			missing = append(missing, s.File)
 		}
 	}

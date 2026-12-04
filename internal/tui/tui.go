@@ -458,7 +458,14 @@ func (m Model) View() string {
 	b.WriteString(SectionHeaderStyle.Render("  📦 Installed Models & Runtime"))
 	b.WriteString("\n")
 
-	if !m.needsORT() {
+	if !m.needsORT() && m.cfg.LocalFallback() != nil {
+		// Only an outage of the server runs a model here: the runtime matters for the local fallback alone.
+		if _, err := docparser.FindORTLibrary(); err != nil {
+			b.WriteString("  " + WarnBadge.Render("⚠ missing ") + "libonnxruntime" + DescStyle.Render(" (every stage runs on the inference server; needed only for the local fallback)") + "\n")
+		} else {
+			b.WriteString("  " + SuccessBadge.Render("✓ ok      ") + "libonnxruntime" + DescStyle.Render(" (every stage runs on the inference server; used only by the local fallback)") + "\n")
+		}
+	} else if !m.needsORT() {
 		b.WriteString("  " + SuccessBadge.Render("✓ ok      ") + "libonnxruntime not needed" + DescStyle.Render(" (every stage runs on the inference server)") + "\n")
 	} else if _, err := docparser.FindORTLibrary(); err != nil {
 		b.WriteString("  " + WarnBadge.Render("⚠ missing ") + "libonnxruntime" + DescStyle.Render(" (press enter on Download models or set GLEANN_ORT_LIB)") + "\n")
