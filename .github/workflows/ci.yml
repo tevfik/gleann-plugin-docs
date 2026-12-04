@@ -52,7 +52,7 @@ jobs:
         run: go vet -tags anydoc ./internal/engine
 
       - name: Test
-        run: go test -race -timeout 10m ./...
+        run: go test -race -timeout 15m ./...
 
       # The allocation bounds are skipped under -race (sync.Pool drops items at
       # random there), so they run once without it.

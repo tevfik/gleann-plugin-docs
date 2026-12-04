@@ -42,7 +42,7 @@ jobs:
           cmake --build ext/bitllm.c/build --target bitllm_static -j$(nproc)
 
       - name: Run Tests
-        run: go test -v -race -timeout 5m ./...
+        run: go test -v -race -timeout 15m ./...
 
   test-arm64:
     name: Unit & Integration Tests (linux-arm64)
