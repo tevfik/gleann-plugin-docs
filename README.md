@@ -162,7 +162,7 @@ A conversion that is cancelled (the client disconnected, or the plugin is shutti
 Temporary files live in `<temp dir>/gleann-plugin-docs-<uid>/<port>/` (the user name replaces the uid on Windows); the plugin empties the port directory at startup and when it shuts down. The per-user root must be a real directory owned by the current user and not writable by group or others; otherwise the plugin logs it, uses the system temp directory and skips the cleanup of leftovers from earlier versions (which only ever removes plain files and directories with this plugin's own names, never symbolic links). On SIGINT/SIGTERM it lets running conversions finish for `GLEANN_PLUGIN_STOP_GRACE` (default 10 s, as gleann uses) minus one second, then cancels them.
 
 ### `GET /health`
-Returns the plugin status and which backends are really usable, for example `{"status": "ok", "plugin": "gleann-plugin-docs", "backends": {"docling-vlm": false, "onnx-docparser": true, "pdftotext": true, "pdftoppm": true, "libreoffice": false, "anydoc": false}, "missing": [".doc", ".odt", ".ods", ".odp", ".rtf", ".ppt"]}`. `missing` lists the formats that fail for want of a backend. The status stays `ok` while the process runs. `/health` only reports state: it does not wait for a model run in progress (the VLM then counts as usable). When a remote inference server is configured (see below) `backends` also has `"remote-inference"` and the answer gains an `inference` object (`ready`, the `stages` and whether each runs `local` or `remote`, `wire`, `reason` while not ready, `checked_s_ago`, `table_failures`); it never shows the address, the key or anything the server said.
+Returns the plugin status and which backends are really usable, for example `{"status": "ok", "plugin": "gleann-plugin-docs", "backends": {"docling-vlm": false, "onnx-docparser": true, "pdftotext": true, "pdftoppm": true, "libreoffice": false, "anydoc": false}, "missing": [".doc", ".odt", ".ods", ".odp", ".rtf", ".ppt"]}`. `missing` lists the formats that fail for want of a backend. The status stays `ok` while the process runs. `/health` only reports state: it does not wait for a model run in progress (the VLM then counts as usable). When a remote inference server is configured (see below) `backends` also has `"remote-inference"` and the answer gains an `inference` object (`ready`, the `stages` and whether each runs `local` or `remote`, `wire`, `reason` while not ready, `checked_s_ago`, `table_failures`, and `remote`: `ready` or `unreachable` from the readiness probe, `fallback`: `local` or `error`, and with `local` `fallback_ready` and, while not ready, `fallback_missing` with the file names, see `infer_fallback`); it never shows the address, the key, a directory or anything the server said.
 
 ### `GET /info`
 Returns plugin capabilities and supported extensions:
@@ -237,11 +237,45 @@ gleann-plugin-docs config set infer_token -          # reads the key from standa
 | `infer_model_indra_det`, `infer_model_indra_rec`, `infer_model_indra_order` / `GLEANN_DOCS_INFER_MODEL_INDRA_DET`, `_REC`, `_ORDER` | `indra_det`, `indra_rec`, `indra_order` | Indra model names on the server, optionally `name@version` |
 | `infer_indra_classes` / `GLEANN_DOCS_INFER_INDRA_CLASSES` | `auto` | the remote Indra recogniser's character set: `auto` (by the class count the server declares), `full` or `tr-en` |
 | `infer_indra_order_lines` / `GLEANN_DOCS_INFER_INDRA_ORDER_LINES` | 256 | most lines one remote reading-order request carries (2 to 100000) |
+| `infer_fallback` / `GLEANN_DOCS_INFER_FALLBACK` | `local` | what a remote stage does when the server is unavailable: `local` runs it on the local model when the files are already installed, `error` fails the conversion (503). See "When the server is unavailable" |
 | `infer_timeout` / `GLEANN_DOCS_INFER_TIMEOUT` | 60 | seconds one model call may take, retries included (1 to 900) |
 | `infer_max_inflight` / `GLEANN_DOCS_INFER_MAX_INFLIGHT` | 4 | concurrent calls, shared by every conversion (1 to 64); with a remote recogniser this is also the number of line workers |
 | `infer_max_response_mb` / `GLEANN_DOCS_INFER_MAX_RESPONSE_MB` | 256 | upper limit on one response (1 to 4096) |
 
 All of them are in the config file, the TUI ("Remote inference") and the settings API. Changes apply after a restart.
+
+**When the server is unavailable (`infer_fallback`).** A remote stage whose call fails after its retries because the
+server is down, unreachable, not ready, refuses the key, no longer serves the model or does not match what the plugin
+needs is *unavailable*. What happens then is `infer_fallback`:
+
+- `local` (the default): that stage runs on the local ONNX model for the page, if its `.onnx` file and ONNX Runtime
+  are already installed. Nothing is ever downloaded at run time (a device may be offline); the model is opened the
+  first time an outage needs it, and a file installed later (`models download`) is picked up by the next page. The
+  outage is logged once per conversion (`[infer] remote ... is unavailable (...)`), not once per page. A server that
+  goes away in the middle of a document therefore gives a document whose first pages were read remotely and the rest
+  locally, and a server that comes back is used again by the next page. If the file or ONNX Runtime is missing the
+  conversion fails with 503 and `Retry-After`, and the message names the stage, the missing file with its path and the
+  remote error. For the Indra recogniser a page is re-read whole by the local model, so no page mixes two readings.
+- `error`: the conversion fails with 503 and `Retry-After`, and the message says that `infer_fallback=error` is why
+  no local model took over.
+
+In both modes an outage never yields a successful conversion whose scanned pages are empty. A malformed answer (wrong
+shape or datatype, not JSON) or a refusal of one call (a model error) is not an outage: it keeps its per-item
+handling and is not sent to the local model. The fallback applies to the PP-OCR stages (`layout`, `det`, `rec`) and
+to the Indra stages (`indra_det`, `indra_rec`, `indra_order`) alike, and to table detection on pages with a text layer.
+`infer_fallback` is not among the settings that need the access token over HTTP: neither value sends a page anywhere
+it was not already going.
+
+The local files are looked up where they always are: PP-OCR in `$GLEANN_DOCPARSER_MODELS`, else
+`~/.gleann/models/docparser` (or embedded in a build with `-tags embedmodels`), Indra in `$GLEANN_INDRA_MODELS`, else
+`~/.gleann/models/indra` (the vocabulary `meta.json` is needed anyway), and ONNX Runtime in `$GLEANN_ORT_LIB`, else next
+to the executable, `~/.gleann/lib`, `/usr/local/lib`, `/usr/lib` and the multiarch directories. There is no system-wide
+model directory: an image that ships the weights, for example under `/usr/share/gleann/models/`, points the plugin at
+them with `GLEANN_DOCPARSER_MODELS` and `GLEANN_INDRA_MODELS` in its service environment. `models list` prints
+`fallback: ready` or `fallback: missing <files>` when a stage runs remotely and the mode is `local`; the setup screen
+shows the same line and `/models` lists the files as a set of their own. `models download` (with `--indra` for Indra)
+fetches the files of the remote stages as well in that mode: that is the only way they are downloaded, and it is the
+user's call.
 
 **What the server must serve.** The same models the plugin runs locally (the default names are the file names
 without `.onnx`), with their ONNX tensor names, FP32 inputs and outputs and the dynamic shapes they have today
@@ -261,7 +295,8 @@ declares and what is needed. Models with fixed input sizes (for example a detect
 - At start-up the plugin checks `GET /v2/health/ready` and the metadata of each remote model (5 s in all) and
   reports it in `/health`. A server that is not up yet does not stop the plugin; it is probed again every 30 s, and
   also when a page needs it and the last check is older than 5 s.
-- While the server is down or does not match, a conversion that needs OCR fails with 503 and `Retry-After` (at least
+- While the server is down or does not match and no local model takes over (`infer_fallback=error`, or the files are
+  not installed), a conversion that needs OCR fails with 503 and `Retry-After` (at least
   5 s, the shortest time before the server is probed again); it never returns a partial document. A server that stays
   up but stops serving a model (HTTP 404 or "model not found/not ready" on a call, as after an unload or a rollout)
   counts as an outage too: the stage is marked not ready, `/health` shows it, and the next probe after 5 s finds the
@@ -343,13 +378,14 @@ vocabulary), and the detector and recogniser files only when those stages are lo
 ONNX Runtime is not requested by setup, and a page over the limit is ordered by the local model when ONNX Runtime and
 `order.onnx` are installed (the runtime is loaded the first time it is needed) and fails with a message that says what
 is missing otherwise; raise `infer_indra_order_lines` to the server's real limit or install both. A server that is down, not ready, refuses the
-credential or no longer serves a model fails the conversion with 503, as for the PP-OCR stages; a bad answer fails
-that page only.
+credential or no longer serves a model is an outage: the stage falls back to its local model under `infer_fallback=local`
+(when `det.onnx`, `rec.onnx`, `order.onnx` and ONNX Runtime are installed) and fails the conversion with 503 otherwise,
+as for the PP-OCR stages; a bad answer fails that page only.
 
 **Limits.** JSON with FP32 is the only encoding. It proves that the remote path reads a page exactly as the local one
 does, not that it is faster: a dense page moves hundreds of megabytes of decimal text, which can cost more CPU than the
-models save, especially on a small board. There is no automatic fallback to the local models; a down server is an error.
-Indra and Tesseract do not use the server.
+models save, especially on a small device. A down server falls back to the local models only when `infer_fallback` is
+`local` and their files are installed; the plugin never downloads them by itself. Tesseract does not use the server.
 
 ## Running Tests & Benchmarks
 

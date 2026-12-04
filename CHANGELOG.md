@@ -2,6 +2,26 @@
 
 ## [Unreleased]
 
+### Added
+- `infer_fallback` (`GLEANN_DOCS_INFER_FALLBACK`, `local` or `error`, default `local`): what a remote stage does when
+  the Open Inference server is unavailable (down, unreachable, not ready, key refused, model gone). With `local` the
+  stage runs on the local ONNX model for that page, but only if its file and ONNX Runtime are already installed:
+  nothing is downloaded at run time. Without them, and with `error`, the conversion fails with 503 and `Retry-After`;
+  the message names the stage, the missing file and the remote error. It covers the PP-OCR stages and the Indra
+  stages. The outage is logged once per conversion. A malformed answer is not an outage and is handled as before.
+  The key is in the config file, the TUI, `/settings` (no access token needed: neither value sends a page anywhere
+  new) and `config set`.
+- `/health`: the `inference` object gains `remote` (`ready` or `unreachable`), `fallback` and, in `local` mode,
+  `fallback_ready` and `fallback_missing` (file names only). Existing fields are unchanged.
+- `models list`, the setup screen and `/models` report `fallback: ready` or `fallback: missing <files>` when a stage
+  runs remotely and `infer_fallback` is `local`. `models download` (`--indra` for Indra) now also fetches the files of
+  the remote stages in that mode; nothing is downloaded by itself.
+
+### Changed
+- A server that is unavailable no longer always fails the conversion: with the new default `infer_fallback=local` and
+  the local models installed, the pages are read on this machine. Set `infer_fallback=error` for the previous
+  behaviour.
+
 ## [1.7.1] — 2026-12-04
 
 ### Changed
