@@ -58,6 +58,10 @@ func classifyError(err error) error {
 		return fmt.Errorf("%w: %w", ErrBackendUnavailable, err)
 	}
 	var exitErr *exec.ExitError
+	if errors.As(err, &exitErr) && exitErr.ExitCode() < 0 {
+		// A child killed by a signal (out of memory, a crash) is not damaged input.
+		return fmt.Errorf("%w: %w", ErrInternal, err)
+	}
 	switch {
 	case errors.Is(err, zip.ErrFormat), errors.Is(err, image.ErrFormat), errors.Is(err, io.ErrUnexpectedEOF),
 		errors.As(err, &exitErr):

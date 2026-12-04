@@ -74,8 +74,9 @@ func TestScannedPageFailureEndsTheConversion(t *testing.T) {
 		unavailable bool
 		want        string
 	}{
-		{"bad response", fmt.Errorf("text recognition: %w: output is missing", oip.ErrBadResponse), false, "OCR failed on page %d"},
-		{"over the order limit", fmt.Errorf("%w: 900 lines are over what the server orders and the local order model is not available", indra.ErrOrderLimit), false, "OCR failed on page %d"},
+		{"bad response", fmt.Errorf("text recognition: %w: output is missing", oip.ErrBadResponse), true, "OCR failed on page %d"},
+		{"input refused", &oip.StatusError{Code: 400, Msg: "bad input"}, false, "OCR failed on page %d"},
+		{"over the order limit", fmt.Errorf("%w: 900 lines are over what the server orders and the local order model is not available", indra.ErrOrderLimit), true, "OCR failed on page %d"},
 		{"outage", outage, true, "unavailable"},
 		{"local run after a fallback", docparser.FallbackRunFailed("text recognition", outage, errors.New("logits shape [1 2 3]")), true, "failed to run"},
 	}
@@ -158,7 +159,7 @@ func TestEmbeddedPictureFailureEndsTheConversion(t *testing.T) {
 	}
 	zw.Close()
 	f.Close()
-	bad := fmt.Errorf("text recognition: %w: output is missing", oip.ErrBadResponse)
+	bad := &oip.StatusError{Code: 400, Msg: "bad input"}
 	reads := &pageOCR{read: func(int) (string, error) { return "", bad }}
 	md, err := (&EIFDoclingEngine{hybrid: reads}).appendEmbeddedImageText(t.Context(), "body text", zipPath, "word/media")
 	if !errors.Is(err, ErrPageUnreadable) || md != "" || !strings.Contains(err.Error(), "image1.png") {
