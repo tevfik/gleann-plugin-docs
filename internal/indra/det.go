@@ -52,6 +52,7 @@ func (m *Model) detectAt(g *Gray, longSide int) ([]Box, float64, error) {
 	if m.rem.has(docparser.StageIndraDet) {
 		out, c, oh, ow, err := m.rem.detect(m.callCtx(), x, h, w)
 		if err == nil {
+			m.rem.r.NoteStage(docparser.StageIndraDet, nil)
 			return decodeDet(out, c, oh, ow), s, nil
 		}
 		if !m.rem.r.UsesLocalFallback(m.callCtx(), err) {
@@ -61,7 +62,7 @@ func (m *Model) detectAt(g *Gray, longSide int) ([]Box, float64, error) {
 		if lerr := m.ensureLocalDet(); lerr != nil {
 			return nil, 0, docparser.FallbackFailed("indra det", err, lerr)
 		}
-		docparser.NoteFallback(m.callCtx(), "indra det", err)
+		m.rem.r.NoteStage(docparser.StageIndraDet, err)
 		fellBack = err
 	}
 	out, c, oh, ow, err := m.detectLocal(x, h, w)

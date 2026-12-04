@@ -50,6 +50,7 @@ func (m *Model) Recognize(g *Gray, boxes []Box) ([]Line, error) {
 	if m.rem.has(docparser.StageIndraRec) {
 		err := m.recognizeRemote(lines, crops, widths, single, height)
 		if err == nil {
+			m.rem.r.NoteStage(docparser.StageIndraRec, nil)
 			return lines, nil
 		}
 		if !m.rem.r.UsesLocalFallback(m.callCtx(), err) {
@@ -60,7 +61,7 @@ func (m *Model) Recognize(g *Gray, boxes []Box) ([]Line, error) {
 		if lerr := m.ensureLocalRec(); lerr != nil {
 			return nil, docparser.FallbackFailed("indra rec", err, lerr)
 		}
-		docparser.NoteFallback(m.callCtx(), "indra rec", err)
+		m.rem.r.NoteStage(docparser.StageIndraRec, err)
 		for i, b := range boxes {
 			lines[i] = Line{Box: b}
 		}

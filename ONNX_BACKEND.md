@@ -91,8 +91,11 @@ PP-OCR parser the three runner interfaces (`runner.go`) are wrapped in `fbLayout
 on an outage the wrapper opens the local ONNX runner once (never downloading: `loadModel` and `initORT` only read), after
 `FallbackMissingError` has checked the file and ONNX Runtime so that the 503 names the missing file. In `internal/indra`
 the same switch sits in `detectAt`, `Recognize` (the whole page is re-read locally) and `orderLogits`; `ensureLocalDet`,
-`ensureLocalRec` and `ensureLocalOrder` open the sessions on demand, and a failed open is not remembered. The per
-conversion log line is kept in a `FallbackNotes` value that `Convert` puts in the context. `Remote.Fallback()` of a
+`ensureLocalRec` and `ensureLocalOrder` open the sessions on demand, and a failed open is not remembered. `Remote.NoteStage(stage, err)` keeps the last
+state of each stage and logs only a change (to fallback, a new kind, back to the remote); the same state is silent. A
+local model that opens but fails to run is wrapped by `FallbackRunFailed`, which stays an `ErrInferUnavailable` (503). In
+the engine `pageFailure` ends the conversion for any other error of a page that needed OCR (`ErrPageUnreadable`, 422);
+`/health` derives `status` and `stage_state` from the circuit and the fallback status (`InferenceStatus`). `Remote.Fallback()` of a
 remote built without a mode is `error` (the behaviour before the setting); the settings layer defaults to `local`. The
 tests use the real PP-OCR models and ONNX Runtime where installed (`GLEANN_DOCPARSER_MODELS`; they skip otherwise), stand-in
 local stages built from the fake models for Indra (`localStages` in `internal/indra/fallback_test.go`), and

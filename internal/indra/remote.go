@@ -611,13 +611,14 @@ func (m *Model) orderLogits(g *Gray, lines []Line, feats []float32) (a, cls, sam
 			a, cls, same, rerr = m.rem.order(m.callCtx(), feats, thumbs, n)
 			switch {
 			case rerr == nil:
+				m.rem.r.NoteStage(docparser.StageIndraOrder, nil)
 				return a, cls, same, nil
 			case m.rem.r.UsesLocalFallback(m.callCtx(), rerr):
 				// The server is unavailable: the local model orders the page (infer_fallback=local).
 				if lerr := m.ensureLocalOrder(); lerr != nil {
 					return nil, nil, nil, docparser.FallbackFailed("indra order", rerr, lerr)
 				}
-				docparser.NoteFallback(m.callCtx(), "indra order", rerr)
+				m.rem.r.NoteStage(docparser.StageIndraOrder, rerr)
 				fellBack = rerr
 			case !refused(rerr):
 				return nil, nil, nil, rerr

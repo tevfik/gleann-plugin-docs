@@ -176,16 +176,14 @@ func TestOutageFallsBackToTheLocalModels(t *testing.T) {
 	if st := p.Fallback(); !st.Ready || st.Mode != FallbackLocal {
 		t.Fatalf("fallback status %+v", st)
 	}
-	ctx := WithFallbackNotes(context.Background())
+	ctx := context.Background()
 	for page := 0; page < 2; page++ {
 		got, err := p.ParsePage(ctx, loadFixture(t))
 		if err != nil || got != want {
 			t.Fatalf("page %d: %q, %v\nwant %q", page, got, err, want)
 		}
 	}
-	if n := strings.Count(logs.String(), "[infer]"); n != 1 {
-		t.Errorf("%d fallback log lines for one conversion, want 1:\n%s", n, logs)
-	}
+	onePerStage(t, logs.String())
 }
 
 // The server goes down in the middle of a document: later pages are read locally and the outage is logged once.
@@ -197,7 +195,7 @@ func TestServerGoingDownMidDocumentFallsBackOnLaterPages(t *testing.T) {
 		t.Fatalf("probe: %v", err)
 	}
 	logs := captureLog(t)
-	ctx := WithFallbackNotes(context.Background())
+	ctx := context.Background()
 	if _, err := p.ParsePage(ctx, loadFixture(t)); err != nil {
 		t.Fatalf("page 1 on the server: %v", err)
 	}
@@ -211,9 +209,7 @@ func TestServerGoingDownMidDocumentFallsBackOnLaterPages(t *testing.T) {
 			t.Fatalf("page %d: %q, %v", page, got, err)
 		}
 	}
-	if n := strings.Count(logs.String(), "[infer]"); n != 1 {
-		t.Errorf("%d fallback log lines for one conversion, want 1:\n%s", n, logs)
-	}
+	onePerStage(t, logs.String())
 }
 
 func TestFallbackMissingNeedsNoDownloadsAndOnlyStatsFiles(t *testing.T) {
@@ -239,5 +235,20 @@ func TestFallbackMissingNeedsNoDownloadsAndOnlyStatsFiles(t *testing.T) {
 	}
 	if got := FallbackSpecs(prof, []string{StageDet}); len(got) != 1 || got[0].File != prof.Det.File {
 		t.Errorf("one stage: %v", got)
+	}
+}
+
+// onePerStage checks the log of a conversion with an outage: each stage that ran locally said so exactly once
+// (state changes only), however many pages it read.
+func onePerStage(t *testing.T, logs string) {
+	t.Helper()
+	total := strings.Count(logs, "[infer]")
+	if total < 1 || total > 3 {
+		t.Errorf("%d fallback log lines, want one per stage (1 to 3):\n%s", total, logs)
+	}
+	for _, label := range []string{"layout", "text detection", "text recognition"} {
+		if n := strings.Count(logs, "remote "+label+" is unavailable"); n > 1 {
+			t.Errorf("%s is logged %d times, want once:\n%s", label, n, logs)
+		}
 	}
 }

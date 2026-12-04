@@ -204,12 +204,12 @@ func TestPPOCRServerGoingDownMidDocument(t *testing.T) {
 	if err != nil || pages != 3 {
 		t.Fatalf("md = %q, pages = %d, err = %v", md, pages, err)
 	}
-	if n := strings.Count(md, "Quarterly Inventory Report"); n < 2 {
-		t.Errorf("%d pages read locally, want at least 2:\n%s", n, md)
+	// The fixture reads the same on the server and locally: all three pages have its text, and the page that was
+	// read on the server is the same text as the all-local run.
+	if n := strings.Count(md, "Quarterly Inventory Report"); n != 3 {
+		t.Errorf("%d pages with the text, want 3:\n%s", n, md)
 	}
-	if n := strings.Count(logs.String(), "[infer]"); n != 1 {
-		t.Errorf("%d fallback log lines for one conversion, want 1:\n%s", n, logs)
-	}
+	onePerStage(t, logs.String())
 	if st := eng.InferenceStatus(); st["remote"] != "unreachable" {
 		t.Errorf("health = %v", st)
 	}
@@ -329,5 +329,82 @@ func TestExplainOutageAddsTheHintOnce(t *testing.T) {
 	}
 	if plain := errors.New("not an outage"); eng.explainOutage(plain) != plain {
 		t.Error("an error that is not an outage was changed")
+	}
+}
+
+// While a remote stage runs on its local model /health says so, per stage with the kind, as degraded; once the remote
+// is back it is plain again. (The presence check only stats files, so empty files stand in for the weights.)
+func TestInferenceStatusNamesTheStagesOnTheirFallback(t *testing.T) {
+	dir := dictOnly(t)
+	p, _ := docparser.ProfileByName("latin")
+	for _, m := range docparser.DefaultModels(p) {
+		if _, err := os.Stat(filepath.Join(dir, m.File)); err != nil {
+			if err := os.WriteFile(filepath.Join(dir, m.File), nil, 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	lib := filepath.Join(t.TempDir(), "libonnxruntime.so.1.99.0")
+	if err := os.WriteFile(lib, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(docparser.LibEnv, lib)
+	for _, fault := range []string{"unauthorized", "redirect", "model_missing", "model_mismatch"} {
+		t.Run(fault, func(t *testing.T) {
+			srv := oiptest.New(t, oiptest.Models())
+			srv.SetFault(fault)
+			eng := ppocrEngine(t, srv.URL, "local", dir)
+			st := eng.InferenceStatus()
+			if st["status"] != "degraded" || st["remote"] != fault || st["fallback_ready"] != true {
+				t.Fatalf("status = %v", st)
+			}
+			states, _ := st["stage_state"].(map[string]any)
+			if len(states) != 3 {
+				t.Fatalf("stage_state = %v", states)
+			}
+			for stage, v := range states {
+				if s, _ := v.(map[string]any); s["state"] != "fallback" || s["kind"] != fault {
+					t.Errorf("stage %s = %v", stage, v)
+				}
+			}
+			srv.SetFault("")
+			if err := eng.remote().Probe(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			if st := eng.InferenceStatus(); st["status"] != "ok" || st["remote"] != "ready" {
+				t.Errorf("after the remote came back: %v", st)
+			}
+		})
+	}
+}
+
+// In error mode every kind of outage is a 503 conversion error, the CPU is never used.
+func TestErrorModeIsA503ForEveryKindOfOutage(t *testing.T) {
+	for _, fault := range []string{"unauthorized", "redirect", "model_missing", "model_mismatch"} {
+		t.Run(fault, func(t *testing.T) {
+			srv := oiptest.New(t, oiptest.Models())
+			srv.SetFault(fault)
+			eng := ppocrEngine(t, srv.URL, "error", dictOnly(t))
+			md, _, err := eng.Convert(context.Background(), fixtureAbs(t))
+			if !errors.Is(err, ErrBackendUnavailable) || !errors.Is(err, oip.ErrInferUnavailable) || md != "" ||
+				docparser.KindName(oip.Kind(err)) != fault || !strings.Contains(err.Error(), "infer_fallback=error") {
+				t.Fatalf("md = %q, err = %v", md, err)
+			}
+		})
+	}
+}
+
+// onePerStage checks the log of a conversion with an outage: each stage that ran locally said so exactly once
+// (state changes only), however many pages it read.
+func onePerStage(t *testing.T, logs string) {
+	t.Helper()
+	total := strings.Count(logs, "[infer]")
+	if total < 1 || total > 3 {
+		t.Errorf("%d fallback log lines, want one per stage (1 to 3):\n%s", total, logs)
+	}
+	for _, label := range []string{"layout", "text detection", "text recognition"} {
+		if n := strings.Count(logs, "remote "+label+" is unavailable"); n > 1 {
+			t.Errorf("%s is logged %d times, want once:\n%s", label, n, logs)
+		}
 	}
 }

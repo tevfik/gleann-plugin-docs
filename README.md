@@ -162,7 +162,7 @@ A conversion that is cancelled (the client disconnected, or the plugin is shutti
 Temporary files live in `<temp dir>/gleann-plugin-docs-<uid>/<port>/` (the user name replaces the uid on Windows); the plugin empties the port directory at startup and when it shuts down. The per-user root must be a real directory owned by the current user and not writable by group or others; otherwise the plugin logs it, uses the system temp directory and skips the cleanup of leftovers from earlier versions (which only ever removes plain files and directories with this plugin's own names, never symbolic links). On SIGINT/SIGTERM it lets running conversions finish for `GLEANN_PLUGIN_STOP_GRACE` (default 10 s, as gleann uses) minus one second, then cancels them.
 
 ### `GET /health`
-Returns the plugin status and which backends are really usable, for example `{"status": "ok", "plugin": "gleann-plugin-docs", "backends": {"docling-vlm": false, "onnx-docparser": true, "pdftotext": true, "pdftoppm": true, "libreoffice": false, "anydoc": false}, "missing": [".doc", ".odt", ".ods", ".odp", ".rtf", ".ppt"]}`. `missing` lists the formats that fail for want of a backend. The status stays `ok` while the process runs. `/health` only reports state: it does not wait for a model run in progress (the VLM then counts as usable). When a remote inference server is configured (see below) `backends` also has `"remote-inference"` and the answer gains an `inference` object (`ready`, the `stages` and whether each runs `local` or `remote`, `wire`, `reason` while not ready, `checked_s_ago`, `table_failures`, and `remote`: `ready` or `unreachable` from the readiness probe, `fallback`: `local` or `error`, and with `local` `fallback_ready` and, while not ready, `fallback_missing` with the file names, see `infer_fallback`); it never shows the address, the key, a directory or anything the server said.
+Returns the plugin status and which backends are really usable, for example `{"status": "ok", "plugin": "gleann-plugin-docs", "backends": {"docling-vlm": false, "onnx-docparser": true, "pdftotext": true, "pdftoppm": true, "libreoffice": false, "anydoc": false}, "missing": [".doc", ".odt", ".ods", ".odp", ".rtf", ".ppt"]}`. `missing` lists the formats that fail for want of a backend. The status stays `ok` while the process runs. `/health` only reports state: it does not wait for a model run in progress (the VLM then counts as usable). When a remote inference server is configured (see below) `backends` also has `"remote-inference"` and the answer gains an `inference` object (`ready`, the `stages` and whether each runs `local` or `remote`, `wire`, `reason` while not ready, `checked_s_ago`, `table_failures`, and `status`, `stage_state` and `remote` (`ready`, `not_probed` or the kind of the outage, from the readiness probe), `fallback`: `local` or `error`, and with `local` `fallback_ready` and, while not ready, `fallback_missing` with the file names, see `infer_fallback`); it never shows the address, the key, a directory or anything the server said.
 
 ### `GET /info`
 Returns plugin capabilities and supported extensions:
@@ -251,13 +251,34 @@ needs is *unavailable*. What happens then is `infer_fallback`:
 - `local` (the default): that stage runs on the local ONNX model for the page, if its `.onnx` file and ONNX Runtime
   are already installed. Nothing is ever downloaded at run time (a device may be offline); the model is opened the
   first time an outage needs it, and a file installed later (`models download`) is picked up by the next page. The
-  outage is logged once per conversion (`[infer] remote ... is unavailable (...)`), not once per page. A server that
+  state change is logged once per stage (`[infer] remote ... is unavailable (<kind>: ...)`, a line when the kind
+  changes, and `... is back` when the remote answers again), not once per page or conversion, so a persistent
+  misconfiguration does not fill the journal. A server that
   goes away in the middle of a document therefore gives a document whose first pages were read remotely and the rest
   locally, and a server that comes back is used again by the next page. If the file or ONNX Runtime is missing the
   conversion fails with 503 and `Retry-After`, and the message names the stage, the missing file with its path and the
   remote error. For the Indra recogniser a page is re-read whole by the local model, so no page mixes two readings.
 - `error`: the conversion fails with 503 and `Retry-After`, and the message says that `infer_fallback=error` is why
-  no local model took over.
+  no local model took over. This covers every kind of outage, a refused key (`unauthorized`), a redirect, a model the
+  server no longer serves (`model_missing`) and one that does not match (`model_mismatch`) included: for setups that
+  must not run silently on the CPU.
+
+With `local`, a refused key, a redirect or a mismatch is read locally too, so a misconfiguration does not fail the
+conversions. It is visible in `/health` (below) and in the `[infer]` log lines; watch those. The fallback uses this
+machine's CPU and memory, and the local sessions stay loaded until the plugin restarts.
+
+A scanned page, or a picture in an Office file, that a stage failed to read ends the conversion: an outage, or a local
+model that opened and failed to run, is a 503; anything else (a malformed answer, an Indra page over the order limit
+with no local order model, a failed render or VLM read) is a 422 that names the page. A document is never returned
+with such a page missing. A page with a usable text layer keeps its text when only table detection fails.
+
+**/health when the remote path is not in use.** The `inference` object has `status` (`ok` or `degraded`), `remote`
+(`ready`, `not_probed`, or the kind of the outage: `unreachable`, `unauthorized`, `redirect`, `model_missing`,
+`model_mismatch`, `timeout`, `not_ready`) and `stage_state`: for each remote stage `{"state": "remote"}`, or, while the
+remote is unusable, `{"state": "fallback" | "unavailable", "kind": ...}` (`fallback`: it runs on the local model;
+`unavailable`: no local model can run, so its conversions fail). While `status` is `degraded` the answer also has
+`"degraded": true`. The top-level `status` stays `ok` and the HTTP code stays 200: the plugin is serving, and a host or
+monitor that reads `status == "ok"` as running (gleann does) would otherwise flap. Alert on `degraded`.
 
 In both modes an outage never yields a successful conversion whose scanned pages are empty. A malformed answer (wrong
 shape or datatype, not JSON) or a refusal of one call (a model error) is not an outage: it keeps its per-item

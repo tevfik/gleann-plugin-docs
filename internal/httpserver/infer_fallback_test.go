@@ -70,3 +70,55 @@ func TestHealthWithTheServerUpReportsReadyAndTheMode(t *testing.T) {
 		t.Errorf("fallback_missing = %v", inf["fallback_missing"])
 	}
 }
+
+// A remote that is not usable shows in /health as degraded, with the kind, per stage: the status line and the HTTP
+// code stay "ok" and 200 (a host reads status == "ok" as running; a changed code would flap its health check),
+// and conversions fail with a 503 in infer_fallback=error mode (and in local mode when no local model is installed).
+func TestHealthIsDegradedWithTheKindForEveryOutage(t *testing.T) {
+	for _, k := range []struct{ fault, kind string }{
+		{"unauthorized", "unauthorized"}, {"redirect", "redirect"},
+		{"model_missing", "model_missing"}, {"model_mismatch", "model_mismatch"},
+	} {
+		for _, mode := range []string{"local", "error"} {
+			t.Run(k.fault+"/"+mode, func(t *testing.T) {
+				fake := oiptest.New(t, oiptest.Models())
+				fake.SetFault(k.fault)
+				srv := remoteServerAt(t, fake.URL, "", mode)
+				h := healthOf(t, srv)
+				inf, _ := h["inference"].(map[string]any)
+				if h["status"] != "ok" || h["degraded"] != true || inf["status"] != "degraded" || inf["remote"] != k.kind {
+					t.Fatalf("health = %v", h)
+				}
+				states, _ := inf["stage_state"].(map[string]any)
+				if len(states) != 3 {
+					t.Fatalf("stage_state = %v", states)
+				}
+				for stage, v := range states {
+					st, _ := v.(map[string]any)
+					// Without a local model installed the stage cannot fall back: its conversions fail.
+					if st["state"] != "unavailable" || st["kind"] != k.kind {
+						t.Errorf("stage %s: %v", stage, st)
+					}
+				}
+				w := post(t, srv, "scan.png", scanPNG(t))
+				if w.Code != http.StatusServiceUnavailable || strings.Contains(w.Body.String(), `"markdown"`) {
+					t.Fatalf("convert: %d: %s", w.Code, w.Body)
+				}
+			})
+		}
+	}
+}
+
+func TestHealthIsNotDegradedWhileTheRemoteIsUp(t *testing.T) {
+	fake := oiptest.New(t, oiptest.Models())
+	h := healthOf(t, remoteServerAt(t, fake.URL, "", "local"))
+	inf, _ := h["inference"].(map[string]any)
+	if _, has := h["degraded"]; has || inf["status"] != "ok" || inf["remote"] != "ready" {
+		t.Errorf("health = %v", h)
+	}
+	for stage, v := range inf["stage_state"].(map[string]any) {
+		if st, _ := v.(map[string]any); st["state"] != "remote" || st["kind"] != nil {
+			t.Errorf("stage %s: %v", stage, st)
+		}
+	}
+}
