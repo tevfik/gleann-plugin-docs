@@ -12,7 +12,9 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"path"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strconv"
 	"strings"
@@ -583,7 +585,32 @@ func (s *Server) writeConvertError(w http.ResponseWriter, ln *lane, err error) {
 func writeError(w http.ResponseWriter, code int, msg string) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(code)
-	_ = json.NewEncoder(w).Encode(map[string]any{"error": maskTempPaths(msg)})
+	clean := maskPaths(msg)
+	if clean != msg {
+		log.Printf("[http] %d: %s", code, msg) // the full paths stay in the log
+	}
+	_ = json.NewEncoder(w).Encode(map[string]any{"error": clean})
+}
+
+var (
+	unixPathRe = regexp.MustCompile(`(^|[\s"'(=\[])(/(?:[^\s"'():;,/\[\]]+/)*[^\s"'():;,/\[\]]+)`)
+	winPathRe  = regexp.MustCompile(`[A-Za-z]:\\(?:[^\s"'()<>|:;,\\]+\\)*[^\s"'()<>|:;,\\]*`)
+)
+
+// maskPaths removes server file system paths from an error message: where the
+// upload, the models, the runtime library or a tool live is the server's
+// business and must not reach the client or the end user behind it. Temporary
+// directories are masked first, then every absolute path is cut to its file name.
+func maskPaths(msg string) string {
+	msg = maskTempPaths(msg)
+	msg = unixPathRe.ReplaceAllStringFunc(msg, func(m string) string {
+		sub := unixPathRe.FindStringSubmatch(m)
+		return sub[1] + path.Base(sub[2])
+	})
+	return winPathRe.ReplaceAllStringFunc(msg, func(m string) string {
+		m = strings.ReplaceAll(m, `\`, "/")
+		return path.Base(m)
+	})
 }
 
 // maskTempPaths removes temporary-directory prefixes from an error message:
