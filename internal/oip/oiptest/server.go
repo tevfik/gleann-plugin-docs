@@ -43,10 +43,20 @@ type Server struct {
 	// Intercept, when set, sees every request first; returning true means it answered.
 	Intercept func(w http.ResponseWriter, r *http.Request) bool
 
+	fault atomic.Value // string: see SetFault
+
 	mu   sync.Mutex
 	reqs []Request
 	gone map[string]bool
 }
+
+// SetFault makes the server misbehave the way a misconfigured one does, until SetFault("") undoes it:
+//
+//	unauthorized    every request answers 401
+//	redirect        every request answers 302
+//	model_missing   every model endpoint answers 404
+//	model_mismatch  the metadata of every model describes no tensors
+func (s *Server) SetFault(kind string) { s.fault.Store(kind) }
 
 // Unload makes the server answer 404 for every endpoint of the named models
 // ("name" or "name@version"), as a server does after a model is unloaded or a
@@ -116,6 +126,25 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 	s.mu.Unlock()
 	if s.Intercept != nil && s.Intercept(w, r) {
 		return
+	}
+	fault, _ := s.fault.Load().(string)
+	switch fault {
+	case "unauthorized":
+		writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "unauthorized"})
+		return
+	case "redirect":
+		http.Redirect(w, r, "/elsewhere", http.StatusFound)
+		return
+	case "model_missing":
+		if strings.HasPrefix(r.URL.Path, "/v2/models/") {
+			writeJSON(w, 404, map[string]any{"error": "model not found"})
+			return
+		}
+	case "model_mismatch":
+		if strings.HasPrefix(r.URL.Path, "/v2/models/") && strings.Count(strings.TrimPrefix(r.URL.Path, "/v2/models/"), "/") == 0 {
+			writeJSON(w, 200, map[string]any{"name": "other", "platform": "onnxruntime_onnx", "inputs": []any{}, "outputs": []any{}})
+			return
+		}
 	}
 	p := r.URL.Path
 	switch {

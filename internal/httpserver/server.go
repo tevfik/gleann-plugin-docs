@@ -443,6 +443,12 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	if rep, ok := s.eng.(engine.InferenceReporter); ok {
 		if inf := rep.InferenceStatus(); inf != nil {
 			body["inference"] = inf
+			// The top-level status stays "ok" and the HTTP code 200: the plugin serves, and a host or monitor
+			// that reads status=="ok" as "running" would flap. A stage that is not on its remote (accelerator)
+			// path is flagged here and in inference.status/stage_state.
+			if inf["status"] == "degraded" {
+				body["degraded"] = true
+			}
 		}
 	}
 	w.Header().Set("Content-Type", "application/json")

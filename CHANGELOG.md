@@ -8,16 +8,33 @@
   stage runs on the local ONNX model for that page, but only if its file and ONNX Runtime are already installed:
   nothing is downloaded at run time. Without them, and with `error`, the conversion fails with 503 and `Retry-After`;
   the message names the stage, the missing file and the remote error. It covers the PP-OCR stages and the Indra
-  stages. The outage is logged once per conversion. A malformed answer is not an outage and is handled as before.
+  stages. A malformed answer is not an outage and is handled as before.
+  The state of each stage is logged on change only (to fallback, another kind, back to the remote), not per page or
+  conversion. `error` covers every kind of outage, a refused key, a redirect and a model mismatch included.
   The key is in the config file, the TUI, `/settings` (no access token needed: neither value sends a page anywhere
   new) and `config set`.
-- `/health`: the `inference` object gains `remote` (`ready` or `unreachable`), `fallback` and, in `local` mode,
-  `fallback_ready` and `fallback_missing` (file names only). Existing fields are unchanged.
+- `/health`: the `inference` object gains `status` (`ok` or `degraded`), `remote` (`ready`, `not_probed` or the kind of
+  the outage: `unreachable`, `unauthorized`, `redirect`, `model_missing`, `model_mismatch`, `timeout`, `not_ready`),
+  `stage_state` (per remote stage: `remote`, `fallback` or `unavailable`, with the `kind`), `fallback` and, in `local`
+  mode, `fallback_ready` and `fallback_missing` (file names only). A degraded remote also sets a top-level
+  `"degraded": true`. Existing fields are unchanged; the top-level `status` stays `ok` and the HTTP code 200.
 - `models list`, the setup screen and `/models` report `fallback: ready` or `fallback: missing <files>` when a stage
   runs remotely and `infer_fallback` is `local`. `models download` (`--indra` for Indra) now also fetches the files of
   the remote stages in that mode; nothing is downloaded by itself.
 
+### Fixed
+- A scanned page, or a picture in an Office file, that a stage failed to read no longer disappears from a successful
+  conversion. A local fallback that opens and then fails to run is a 503; any other failure (a malformed answer, an
+  Indra page over the order limit without a local order model, a failed render) is a 422 naming the page. The
+  VLM-only route no longer returns an empty document when its pages fail.
+- The presence check of the local fallback only stats files, also in `-tags embedmodels` builds (it ran on every
+  `/health` request).
+
 ### Changed
+- With `local`, a refused key, a redirect or a model mismatch is also read on the local models, so such a
+  misconfiguration no longer fails conversions: watch `/health` (`degraded`, `stage_state`) and the `[infer]` log lines.
+  The fallback uses this machine's CPU and memory, and the local sessions stay loaded until a restart. Like other
+  settings, `infer_fallback` applies after a restart.
 - A server that is unavailable no longer always fails the conversion: with the new default `infer_fallback=local` and
   the local models installed, the pages are read on this machine. Set `infer_fallback=error` for the previous
   behaviour.

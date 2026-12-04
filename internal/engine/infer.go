@@ -160,14 +160,46 @@ func (e *EIFDoclingEngine) InferenceStatus() map[string]any {
 		"wire":           "json",
 		"table_failures": e.tableFailures.Load(),
 		// What the remote stages are right now (the readiness probe's answer) and what an outage does.
+		// "remote" is ready, not_probed, or the kind of the outage: unreachable, unauthorized, redirect,
+		// model_missing, model_mismatch, timeout or not_ready.
 		"remote":   "ready",
 		"fallback": r.Fallback(),
+		"status":   "ok",
+	}
+	fb := e.fallbackStatus()
+	down := st.Probed && !st.Ready
+	switch {
+	case !st.Probed:
+		out["remote"] = "not_probed"
+	case down:
+		out["remote"] = docparser.KindName(st.Reason)
 	}
 	if !st.Ready {
 		out["reason"] = st.Reason
-		out["remote"] = "unreachable"
 	}
-	if fb := e.fallbackStatus(); fb.Mode == docparser.FallbackLocal {
+	// Per remote stage: where it runs now. A stage whose remote is unavailable runs on its local model
+	// ("fallback") or, when that cannot run, fails its conversions ("unavailable"); either way the remote
+	// (accelerator) path is not in use and the inference status is "degraded".
+	states := map[string]any{}
+	for stage, where := range st.Stages {
+		if where != "remote" {
+			continue
+		}
+		s := map[string]any{"state": "remote"}
+		if down {
+			s["state"] = "unavailable"
+			if fb.Mode == docparser.FallbackLocal && fb.Ready {
+				s["state"] = "fallback"
+			}
+			s["kind"] = out["remote"]
+		}
+		states[stage] = s
+	}
+	out["stage_state"] = states
+	if down {
+		out["status"] = "degraded"
+	}
+	if fb.Mode == docparser.FallbackLocal {
 		out["fallback_ready"] = fb.Ready
 		if !fb.Ready {
 			out["fallback_missing"] = fb.Missing

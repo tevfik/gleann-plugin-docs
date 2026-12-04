@@ -89,6 +89,9 @@ type Remote struct {
 
 	pm chan struct{} // one probe at a time (a token held while probing)
 
+	nmu        sync.Mutex
+	stageKinds map[string]string // stage -> kind of the outage it runs locally for, "" while remote (see NoteStage)
+
 	mu         sync.Mutex
 	ready      bool
 	kind       string // category of the last failure, "" while ready

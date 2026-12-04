@@ -73,38 +73,75 @@ func FallbackRunFailed(stage string, remoteErr, runErr error) error {
 	return fmt.Errorf("%s: the local fallback failed to run (%w); the remote stage failed: %w", stage, runErr, remoteErr)
 }
 
-// FallbackNotes holds what one conversion has already said, so that an outage
-// is logged once per conversion and not once per page.
-type FallbackNotes struct {
-	mu   sync.Mutex
-	said bool
-}
-
-type notesKey struct{}
-
-// WithFallbackNotes returns a context that carries the notes of one conversion.
-func WithFallbackNotes(ctx context.Context) context.Context {
-	if _, ok := ctx.Value(notesKey{}).(*FallbackNotes); ok {
-		return ctx
+// KindName is the kind of an outage as /health and the log show it: unreachable, unauthorized, redirect,
+// model_missing, model_mismatch, timeout or not_ready.
+func KindName(kind string) string {
+	switch kind {
+	case "credential refused":
+		return "unauthorized"
+	case "model not found":
+		return "model_missing"
+	case "":
+		return "not_ready"
 	}
-	return context.WithValue(ctx, notesKey{}, &FallbackNotes{})
+	return strings.ReplaceAll(kind, " ", "_")
 }
 
-// NoteFallback logs, the first time in a conversion, that a stage runs on the
-// local model because the server is unavailable. Without notes in ctx (a parser
-// used outside the engine) it logs every time.
-func NoteFallback(ctx context.Context, stage string, remoteErr error) {
-	if n, ok := ctx.Value(notesKey{}).(*FallbackNotes); ok {
-		n.mu.Lock()
-		said := n.said
-		n.said = true
-		n.mu.Unlock()
-		if said {
-			return
+// StageLabel names a stage in messages.
+func StageLabel(stage string) string {
+	switch stage {
+	case StageLayout:
+		return "layout"
+	case StageDet:
+		return "text detection"
+	case StageRec:
+		return "text recognition"
+	case StageIndraDet:
+		return "indra det"
+	case StageIndraRec:
+		return "indra rec"
+	case StageIndraOrder:
+		return "indra order"
+	}
+	return stage
+}
+
+// NoteStage records what a remote stage just did and logs when that changes, once per stage and change: a
+// stage that starts running on the local model because its remote is unavailable, an outage whose kind
+// changes, and the stage going back to the remote. err is nil when the remote answered, else the outage that
+// made the stage run locally. A page, or a conversion, does not log again while the state stays the same, so a
+// persistent misconfiguration does not fill the journal.
+func (r *Remote) NoteStage(stage string, err error) {
+	if r == nil {
+		return
+	}
+	kind := ""
+	if err != nil {
+		kind = KindName(oip.Kind(err))
+	}
+	r.nmu.Lock()
+	prev, seen := r.stageKinds[stage]
+	if r.stageKinds == nil {
+		r.stageKinds = map[string]string{}
+	}
+	if err == nil && !seen {
+		r.nmu.Unlock() // never was anything else: nothing to say
+		return
+	}
+	r.stageKinds[stage] = kind
+	r.nmu.Unlock()
+	switch {
+	case err == nil && prev != "":
+		log.Printf("[infer] remote %s is back: it runs on the remote (accelerator) path again", StageLabel(stage))
+	case err != nil && prev != kind:
+		if prev == "" {
+			log.Printf("[infer] remote %s is unavailable (%s: %s): it runs on the local model (infer_fallback=local); the remote (accelerator) path is not in use",
+				StageLabel(stage), kind, oip.Detail(err))
+		} else {
+			log.Printf("[infer] remote %s is still unavailable, now %s (was %s): it runs on the local model (infer_fallback=local)",
+				StageLabel(stage), kind, prev)
 		}
 	}
-	log.Printf("[infer] remote %s is unavailable (%s): the stages that fail run on the local models for this conversion (infer_fallback=local)",
-		stage, oip.Detail(remoteErr))
 }
 
 // lazyRunner opens a local runner the first time an outage needs it. A failed
@@ -146,15 +183,16 @@ func (l *lazyRunner[T]) close() error {
 // onOutage returns the local runner for a failed remote call, or the error to
 // give instead.
 func onOutage[T interface{ Close() error }](ctx context.Context, r *Remote, l *lazyRunner[T], stage string, err error) (T, error) {
+	label := StageLabel(stage)
 	var zero T
 	if !r.UsesLocalFallback(ctx, err) {
 		return zero, err
 	}
 	loc, lerr := l.get()
 	if lerr != nil {
-		return zero, FallbackFailed(stage, err, lerr)
+		return zero, FallbackFailed(label, err, lerr)
 	}
-	NoteFallback(ctx, stage, err)
+	r.NoteStage(stage, err)
 	return loc, nil
 }
 
@@ -169,10 +207,11 @@ type fbLayout struct {
 func (f *fbLayout) Run(ctx context.Context, chw []float32) (scores, regs [4][]float32, err error) {
 	scores, regs, err = f.remote.Run(ctx, chw)
 	if err == nil {
+		f.r.NoteStage(StageLayout, nil)
 		return scores, regs, nil
 	}
 	remoteErr := err
-	loc, err := onOutage(ctx, f.r, &f.local, "layout", remoteErr)
+	loc, err := onOutage(ctx, f.r, &f.local, StageLayout, remoteErr)
 	if err != nil {
 		return scores, regs, err
 	}
@@ -194,10 +233,11 @@ type fbDet struct {
 func (f *fbDet) Run(ctx context.Context, data []float32, h, w int) ([]float32, int, int, error) {
 	p, oh, ow, err := f.remote.Run(ctx, data, h, w)
 	if err == nil {
+		f.r.NoteStage(StageDet, nil)
 		return p, oh, ow, nil
 	}
 	remoteErr := err
-	loc, err := onOutage(ctx, f.r, &f.local, "text detection", remoteErr)
+	loc, err := onOutage(ctx, f.r, &f.local, StageDet, remoteErr)
 	if err != nil {
 		return nil, 0, 0, err
 	}
@@ -219,10 +259,11 @@ type fbRec struct {
 func (f *fbRec) Run(ctx context.Context, data []float32, n, w int) ([]float32, int, int, error) {
 	p, steps, classes, err := f.remote.Run(ctx, data, n, w)
 	if err == nil {
+		f.r.NoteStage(StageRec, nil)
 		return p, steps, classes, nil
 	}
 	remoteErr := err
-	loc, err := onOutage(ctx, f.r, &f.local, "text recognition", remoteErr)
+	loc, err := onOutage(ctx, f.r, &f.local, StageRec, remoteErr)
 	if err != nil {
 		return nil, 0, 0, err
 	}
@@ -264,7 +305,7 @@ func FallbackMissing(dir string, specs []ModelSpec, needORT bool) []string {
 	}
 	var missing []string
 	for _, s := range specs {
-		if _, ok := embeddedModel(s.File); ok {
+		if embeddedHas(s.File) {
 			continue
 		}
 		if _, err := os.Stat(filepath.Join(dir, s.File)); err != nil {

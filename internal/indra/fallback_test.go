@@ -68,7 +68,7 @@ func TestOutageReadsPagesOnTheLocalStages(t *testing.T) {
 	localStages(t, g)
 	g.probe(t)
 	p := &Parser{m: g.m, NoDeskew: true}
-	ctx := docparser.WithFallbackNotes(context.Background())
+	ctx := context.Background()
 	want, err := p.ParsePage(ctx, levelPage())
 	if err != nil || !strings.Contains(want, "aaş") {
 		t.Fatalf("on the server: %q, %v", want, err)
@@ -81,15 +81,16 @@ func TestOutageReadsPagesOnTheLocalStages(t *testing.T) {
 			t.Fatalf("page %d: %q, %v; want %q", page, got, err, want)
 		}
 	}
-	if n := strings.Count(logs.String(), "[infer]"); n != 1 {
-		t.Errorf("%d fallback log lines for one conversion, want 1:\n%s", n, logs)
+	n := strings.Count(logs.String(), "[infer]")
+	if n < 1 || n > 3 {
+		t.Fatalf("%d fallback log lines for four pages, want one per stage (at most 3):\n%s", n, logs)
 	}
-	// Another conversion logs again.
-	if _, err := p.ParsePage(docparser.WithFallbackNotes(context.Background()), levelPage()); err != nil {
+	// Another conversation, same state: nothing more to say.
+	if _, err := p.ParsePage(context.Background(), levelPage()); err != nil {
 		t.Fatal(err)
 	}
-	if n := strings.Count(logs.String(), "[infer]"); n != 2 {
-		t.Errorf("%d fallback log lines for two conversions, want 2", n)
+	if m := strings.Count(logs.String(), "[infer]"); m != n {
+		t.Errorf("%d log lines after another conversation, want the same %d:\n%s", m, n, logs)
 	}
 }
 
@@ -102,6 +103,16 @@ func TestOutageMidPageRereadsEveryLineLocally(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	lineCount := g.srv.Count(http.MethodPost, "/indra_rec/infer") // one call per line on the clean run
+	if lineCount < 2 {
+		t.Fatalf("the page has %d lines, the test needs two or more", lineCount)
+	}
+	var local atomic.Int32
+	read := g.m.recLocal
+	g.m.recLocal = func(crop []float32, height, w int) ([]float32, int, int, []int, error) {
+		local.Add(1)
+		return read(crop, height, w)
+	}
 	// The detector answers, then the server dies before the recogniser.
 	var recCalls atomic.Int32
 	g.srv.Intercept = func(w http.ResponseWriter, r *http.Request) bool {
@@ -113,6 +124,11 @@ func TestOutageMidPageRereadsEveryLineLocally(t *testing.T) {
 	got, err := (&Parser{m: g.m, NoDeskew: true}).ParsePage(context.Background(), levelPage())
 	if err != nil || got != want {
 		t.Fatalf("got %q, %v; want %q", got, err, want)
+	}
+	// The whole page is read again locally, also the line the server had answered: a missing reset would read
+	// fewer lines here and mix two readings on one page.
+	if n := int(local.Load()); n != lineCount {
+		t.Errorf("the local recogniser read %d lines, the page has %d", n, lineCount)
 	}
 }
 
