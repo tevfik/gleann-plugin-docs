@@ -46,6 +46,7 @@ func (m *Model) Recognize(g *Gray, boxes []Box) ([]Line, error) {
 		crops[i], widths[i], height = cropLine(g, b, m.window, isDarkLine(g, b))
 		_, _, _, _, single[i], _ = cropGeometry(b, 1)
 	}
+	var fellBack error // the outage that sent this page to the local recogniser
 	if m.rem.has(docparser.StageIndraRec) {
 		err := m.recognizeRemote(lines, crops, widths, single, height)
 		if err == nil {
@@ -63,13 +64,20 @@ func (m *Model) Recognize(g *Gray, boxes []Box) ([]Line, error) {
 		for i, b := range boxes {
 			lines[i] = Line{Box: b}
 		}
+		fellBack = err
+	}
+	wrap := func(err error) error {
+		if fellBack != nil {
+			return docparser.FallbackRunFailed("indra rec", fellBack, err)
+		}
+		return err
 	}
 	if m.recLocal != nil {
 		local := func(_ context.Context, crop []float32, height, w int) ([]float32, int, int, []int, error) {
 			return m.recLocal(crop, height, w)
 		}
 		if err := m.recognizeLines(lines, crops, widths, single, height, local); err != nil {
-			return nil, err
+			return nil, wrap(err)
 		}
 		return lines, nil
 	}
@@ -89,19 +97,19 @@ func (m *Model) Recognize(g *Gray, boxes []Box) ([]Line, error) {
 		}
 		xt, err := ort.NewTensor(ort.NewShape(int64(len(idx)), 1, int64(height), int64(wm)), x)
 		if err != nil {
-			return nil, err
+			return nil, wrap(err)
 		}
 		wt, err := ort.NewTensor(ort.NewShape(int64(len(idx))), ws)
 		if err != nil {
 			xt.Destroy()
-			return nil, err
+			return nil, wrap(err)
 		}
 		outs := []ort.Value{nil, nil}
 		err = m.rec.Run([]ort.Value{xt, wt}, outs)
 		xt.Destroy()
 		wt.Destroy()
 		if err != nil {
-			return nil, fmt.Errorf("indra rec: %w", err)
+			return nil, wrap(fmt.Errorf("indra rec: %w", err))
 		}
 		lens, ok1 := outs[0].(*ort.Tensor[int64])
 		lg, ok2 := outs[1].(*ort.Tensor[float32])
@@ -111,14 +119,14 @@ func (m *Model) Recognize(g *Gray, boxes []Box) ([]Line, error) {
 					o.Destroy()
 				}
 			}
-			return nil, fmt.Errorf("indra rec: unexpected output types")
+			return nil, wrap(fmt.Errorf("indra rec: unexpected output types"))
 		}
 		sh := lg.GetShape() // [batch, steps, classes]
 		if len(sh) != 3 || int(sh[2]) != len(m.chars)+1 {
 			for _, o := range outs {
 				o.Destroy()
 			}
-			return nil, fmt.Errorf("indra rec: logits shape %v, the vocabulary has %d classes", sh, len(m.chars)+1)
+			return nil, wrap(fmt.Errorf("indra rec: logits shape %v, the vocabulary has %d classes", sh, len(m.chars)+1))
 		}
 		steps, nc := int(sh[1]), int(sh[2])
 		stride := float64(wm) / float64(max(steps, 1))

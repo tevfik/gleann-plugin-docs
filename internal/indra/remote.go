@@ -603,6 +603,7 @@ func refused(err error) bool {
 // chunks would change it. A server that is down or does not match fails the page.
 func (m *Model) orderLogits(g *Gray, lines []Line, feats []float32) (a, cls, same []float32, err error) {
 	n := len(lines)
+	var fellBack error // the outage that sent this page to the local order model
 	if m.rem.has(docparser.StageIndraOrder) {
 		if n <= m.rem.orderLines {
 			thumbs := lineThumbs(g, lines, ordTH, ordTW)
@@ -617,6 +618,7 @@ func (m *Model) orderLogits(g *Gray, lines []Line, feats []float32) (a, cls, sam
 					return nil, nil, nil, docparser.FallbackFailed("indra order", rerr, lerr)
 				}
 				docparser.NoteFallback(m.callCtx(), "indra order", rerr)
+				fellBack = rerr
 			case !refused(rerr):
 				return nil, nil, nil, rerr
 			default:
@@ -630,9 +632,14 @@ func (m *Model) orderLogits(g *Gray, lines []Line, feats []float32) (a, cls, sam
 		}
 	}
 	if m.orderLocal != nil {
-		return m.orderLocal(g, lines, feats)
+		a, cls, same, err = m.orderLocal(g, lines, feats)
+	} else {
+		a, cls, same, err = m.orderORT(g, lines, feats)
 	}
-	return m.orderORT(g, lines, feats)
+	if err != nil && fellBack != nil {
+		err = docparser.FallbackRunFailed("indra order", fellBack, err)
+	}
+	return a, cls, same, err
 }
 
 // ensureLocalOrder opens the local order model when a page needs it. A failed open is not remembered, so a model

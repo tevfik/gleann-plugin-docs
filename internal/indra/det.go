@@ -48,6 +48,7 @@ func pageToInput(g *Gray, longSide int) ([]float32, int, int, float64) {
 
 func (m *Model) detectAt(g *Gray, longSide int) ([]Box, float64, error) {
 	x, h, w, s := pageToInput(g, longSide)
+	var fellBack error // the outage that sent this page to the local detector
 	if m.rem.has(docparser.StageIndraDet) {
 		out, c, oh, ow, err := m.rem.detect(m.callCtx(), x, h, w)
 		if err == nil {
@@ -61,9 +62,13 @@ func (m *Model) detectAt(g *Gray, longSide int) ([]Box, float64, error) {
 			return nil, 0, docparser.FallbackFailed("indra det", err, lerr)
 		}
 		docparser.NoteFallback(m.callCtx(), "indra det", err)
+		fellBack = err
 	}
 	out, c, oh, ow, err := m.detectLocal(x, h, w)
 	if err != nil {
+		if fellBack != nil {
+			err = docparser.FallbackRunFailed("indra det", fellBack, err)
+		}
 		return nil, 0, err
 	}
 	return decodeDet(out, c, oh, ow), s, nil

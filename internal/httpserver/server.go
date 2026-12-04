@@ -552,7 +552,7 @@ func (s *Server) writeConvertError(w http.ResponseWriter, ln *lane, err error) {
 		writeError(w, http.StatusGatewayTimeout, msg)
 	case errors.Is(err, engine.ErrTooLarge):
 		writeError(w, http.StatusRequestEntityTooLarge, msg)
-	case errors.Is(err, engine.ErrCorruptInput):
+	case errors.Is(err, engine.ErrCorruptInput), errors.Is(err, engine.ErrPageUnreadable):
 		writeError(w, http.StatusUnprocessableEntity, msg)
 	case errors.Is(err, engine.ErrBackendUnavailable):
 		if errors.Is(err, oip.ErrInferUnavailable) {

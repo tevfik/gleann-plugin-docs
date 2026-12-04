@@ -688,8 +688,6 @@ func (e *EIFDoclingEngine) convertPDF(ctx context.Context, pdfPath string) (stri
 	result := make([]string, len(pages))
 	var skipped []int
 	vlmPages, budget := 0, vlmPageBudget()
-	var failedPages int // scanned pages that could not be rendered or read
-	var lastPageErr error
 	done := make([]bool, len(pages))
 	if e.hybrid == nil && e.vlmUsable() {
 		// VLM only: render the scanned pages, then pipeline them through the model.
@@ -720,7 +718,7 @@ func (e *EIFDoclingEngine) convertPDF(ctx context.Context, pdfPath string) (stri
 						return "", 0, ctx.Err()
 					}
 					log.Printf("[docling-eif] warning: failed page %d: %v", idx+1, errs[k])
-					continue
+					return "", 0, pageFailure(errs[k], fmt.Sprintf("OCR failed on page %d of %s", idx+1, filepath.Base(pdfPath)))
 				}
 				if err := chargeText(ob, mds[k]); err != nil {
 					return "", 0, err
@@ -751,9 +749,7 @@ func (e *EIFDoclingEngine) convertPDF(ctx context.Context, pdfPath string) (stri
 		imgs, cleanup, err := renderPDFPagesDPI(ctx, pdfPath, i+1, i+1, e.pageDPI())
 		if err != nil {
 			log.Printf("[docling-eif] warning: page %d: %v", i+1, err)
-			failedPages++
-			lastPageErr = err
-			continue
+			return "", 0, pageFailure(err, fmt.Sprintf("page %d of %s could not be rendered", i+1, filepath.Base(pdfPath)))
 		}
 		md, usedVLM, err := e.readScanned(ctx, imgs[0], vlmPages < budget || e.hybrid == nil)
 		cleanup()
@@ -765,9 +761,7 @@ func (e *EIFDoclingEngine) convertPDF(ctx context.Context, pdfPath string) (stri
 		}
 		if err != nil {
 			log.Printf("[docling-eif] warning: failed page %d: %v", i+1, err)
-			failedPages++
-			lastPageErr = err
-			continue
+			return "", 0, pageFailure(err, fmt.Sprintf("OCR failed on page %d of %s", i+1, filepath.Base(pdfPath)))
 		}
 		if err := chargeText(ob, md); err != nil {
 			return "", 0, err
@@ -785,11 +779,8 @@ func (e *EIFDoclingEngine) convertPDF(ctx context.Context, pdfPath string) (stri
 		}
 	}
 	if len(kept) == 0 && e.canReadScanned() {
-		// A reader exists, so "no OCR available" would be wrong: either every
-		// scanned page failed (say so) or the pages simply hold no text.
-		if failedPages > 0 {
-			return "", 0, fmt.Errorf("OCR failed on %d page(s) of %s: %w", failedPages, filepath.Base(pdfPath), lastPageErr)
-		}
+		// A reader exists, so "no OCR available" would be wrong: a page that
+		// failed has ended the conversion above, so the pages simply hold no text.
 		return "", len(pages), nil
 	}
 	if len(kept) == 0 {
@@ -852,7 +843,6 @@ func (e *EIFDoclingEngine) convertPDFAllVLM(ctx context.Context, pdfPath string)
 	defer cleanup()
 
 	var pageMarkdowns []string
-	var lastPageErr error
 	if e.hybrid == nil {
 		mds, errs := e.convertImagesVLM(ctx, imgs)
 		for i, md := range mds {
@@ -861,8 +851,7 @@ func (e *EIFDoclingEngine) convertPDFAllVLM(ctx context.Context, pdfPath string)
 					return "", 0, ctx.Err()
 				}
 				log.Printf("[docling-eif] warning: failed page %s: %v", imgs[i], errs[i])
-				lastPageErr = errs[i]
-				continue
+				return "", 0, pageFailure(errs[i], fmt.Sprintf("OCR failed on page %d of %s", i+1, filepath.Base(pdfPath)))
 			}
 			if err := chargeText(ob, md); err != nil {
 				return "", 0, err
@@ -870,7 +859,7 @@ func (e *EIFDoclingEngine) convertPDFAllVLM(ctx context.Context, pdfPath string)
 			pageMarkdowns = append(pageMarkdowns, md)
 		}
 	}
-	for _, img := range imgs {
+	for pageNo, img := range imgs {
 		if e.hybrid == nil {
 			break
 		}
@@ -878,13 +867,9 @@ func (e *EIFDoclingEngine) convertPDFAllVLM(ctx context.Context, pdfPath string)
 			return "", 0, ctx.Err()
 		}
 		md, err := e.convertPage(ctx, img)
-		if fatalOCR(err) {
-			return "", 0, err
-		}
 		if err != nil {
 			log.Printf("[docling-eif] warning: failed page %s: %v", img, err)
-			lastPageErr = err
-			continue
+			return "", 0, pageFailure(err, fmt.Sprintf("OCR failed on page %d of %s", pageNo+1, filepath.Base(pdfPath)))
 		}
 		if err := chargeText(ob, md); err != nil {
 			return "", 0, err
@@ -892,9 +877,6 @@ func (e *EIFDoclingEngine) convertPDFAllVLM(ctx context.Context, pdfPath string)
 		pageMarkdowns = append(pageMarkdowns, md)
 	}
 	if len(pageMarkdowns) == 0 {
-		if lastPageErr != nil {
-			return "", 0, fmt.Errorf("no content extracted from pdf pages: %w", lastPageErr)
-		}
 		return "", 0, fmt.Errorf("no content extracted from pdf pages")
 	}
 	joined, err := joinBudgeted(ob, pageMarkdowns, "\n\n---\n\n")

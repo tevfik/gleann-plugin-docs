@@ -237,7 +237,7 @@ func TestScannedPDFWithNoTextIsNotUnavailable(t *testing.T) {
 		t.Fatalf("blank scanned page: %q, %v; want an empty result", md, err)
 	}
 	_, _, err = (&EIFDoclingEngine{hybrid: failOCR{}}).Convert(t.Context(), pdf)
-	if err == nil || errors.Is(err, ErrBackendUnavailable) || !strings.Contains(err.Error(), "OCR failed on 1 page") {
+	if err == nil || errors.Is(err, ErrBackendUnavailable) || !strings.Contains(err.Error(), "OCR failed on page 1") {
 		t.Fatalf("failing OCR, per page: %v", err)
 	}
 }
