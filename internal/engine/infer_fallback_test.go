@@ -446,3 +446,56 @@ func TestInvalidFallbackValueDoesNotDropScannedPages(t *testing.T) {
 		t.Errorf("md = %q, err = %v; want a 503", md, err)
 	}
 }
+
+// After an outage the first conversion that finds the server back uses it for every stage, and /health says so only
+// then: it never reads "remote" for a stage the next page would still run locally.
+func TestFirstConversionAfterRecoveryRunsEveryStageRemotely(t *testing.T) {
+	models := realPPOCR(t)
+	srv := oiptest.New(t, oiptest.Models())
+	eng := ppocrEngine(t, srv.URL, "local", models)
+	logs := captureLogs(t)
+	infers := func() [3]int {
+		return [3]int{srv.Count(http.MethodPost, "layout_publaynet/infer"), srv.Count(http.MethodPost, "ppocrv5_mobile_det/infer"),
+			srv.Count(http.MethodPost, "ppocrv5_latin_rec/infer")}
+	}
+	remote := func(st map[string]any) bool {
+		for _, v := range st["stage_state"].(map[string]any) {
+			if s, _ := v.(map[string]any); s["state"] != "remote" {
+				return false
+			}
+		}
+		return st["status"] == "ok"
+	}
+
+	srv.SetFault("unauthorized")
+	local, _, err := eng.Convert(context.Background(), fixtureAbs(t))
+	if err != nil || !strings.Contains(local, "Quarterly Inventory Report") {
+		t.Fatalf("on the local models: %q, %v", local, err)
+	}
+	if remote(eng.InferenceStatus()) {
+		t.Fatalf("health claims the remote during the outage: %v", eng.InferenceStatus())
+	}
+
+	srv.SetFault("")
+	if remote(eng.InferenceStatus()) { // nobody has probed yet: not the remote's state to claim
+		t.Errorf("health claims the remote before the server was probed: %v", eng.InferenceStatus())
+	}
+	before := infers()
+	if _, _, err := eng.Convert(context.Background(), fixtureAbs(t)); err != nil {
+		t.Fatal(err)
+	}
+	after := infers()
+	for i, name := range []string{"layout", "det", "rec"} {
+		if after[i] == before[i] {
+			t.Errorf("%s did not run on the server in the first conversion after recovery", name)
+		}
+	}
+	if st := eng.InferenceStatus(); !remote(st) {
+		t.Errorf("health after the conversion: %v", st)
+	}
+	for _, label := range []string{"layout", "text detection", "text recognition"} {
+		if n := strings.Count(logs.String(), "remote "+label+" is back"); n != 1 {
+			t.Errorf("%s is back: %d lines, want 1:\n%s", label, n, logs)
+		}
+	}
+}

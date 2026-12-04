@@ -289,6 +289,7 @@ func (r *Remote) probeSince(ctx context.Context, since time.Time) error {
 		}
 	}
 	r.mu.Lock()
+	wasDown := !r.ready
 	r.probed = true
 	r.checked = r.now()
 	if err != nil {
@@ -297,6 +298,9 @@ func (r *Remote) probeSince(ctx context.Context, since time.Time) error {
 		r.ready, r.kind, r.detail, r.names = true, "", "", names
 	}
 	r.mu.Unlock()
+	if err == nil && wasDown {
+		r.stagesBack()
+	}
 	if r.onProbe != nil {
 		r.onProbe(err)
 	}
@@ -362,7 +366,7 @@ func (r *Remote) gate(ctx context.Context) error {
 	if ready {
 		return nil
 	}
-	if !probed || r.now().Sub(last) >= minReprobe {
+	if !probed || r.now().Sub(last) >= minReprobe || takeRearm(ctx) {
 		if !probed {
 			last = time.Unix(0, 1) // any finished probe is newer
 		}

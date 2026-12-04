@@ -3,7 +3,9 @@ package indra
 import (
 	"context"
 	"errors"
+	"net/http"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/tevfik/gleann-plugin-docs/internal/docparser"
@@ -106,5 +108,73 @@ func TestFallbackLogsOnStateChangeOnly(t *testing.T) {
 	pages(5)
 	if stageLines(logs.String()) != mark {
 		t.Errorf("logged again while the remote stays up:\n%s", logs)
+	}
+}
+
+// When the server comes back, the first conversion after it uses it for every stage, and each stage says it is back:
+// the circuit was kept open for 5 s after the last failure, so the first stage calls still ran locally and a later one
+// (after the time passed) closed it, leaving the first stages local while the status already read remote.
+func TestFirstConversionAfterRecoveryRunsEveryStageRemotely(t *testing.T) {
+	g := newRig(t, rigOpts{fallback: docparser.FallbackLocal})
+	localStages(t, g)
+	g.probe(t)
+	p := &Parser{m: g.m, NoDeskew: true}
+	convert := func(pages int) string {
+		t.Helper()
+		ctx := docparser.WithRearm(context.Background()) // one conversion
+		var last string
+		for i := 0; i < pages; i++ {
+			md, err := p.ParsePage(ctx, levelPage())
+			if err != nil {
+				t.Fatal(err)
+			}
+			last = md
+		}
+		return last
+	}
+	want := convert(1) // on the server
+	var local [3]atomic.Int32
+	det, rec, ord := g.m.detLocal, g.m.recLocal, g.m.orderLocal
+	g.m.detLocal = func(a []float32, h, w int) ([]float32, int, int, int, error) { local[0].Add(1); return det(a, h, w) }
+	g.m.recLocal = func(a []float32, h, w int) ([]float32, int, int, []int, error) { local[1].Add(1); return rec(a, h, w) }
+	g.m.orderLocal = func(pg *Gray, l []Line, f []float32) ([]float32, []float32, []float32, error) {
+		local[2].Add(1)
+		return ord(pg, l, f)
+	}
+	logs := logsTo(t)
+
+	g.srv.SetFault("unauthorized")
+	if got := convert(2); got != want {
+		t.Fatalf("on the local models: %q, want %q", got, want)
+	}
+	if local[0].Load() == 0 || local[1].Load() == 0 || local[2].Load() == 0 {
+		t.Fatalf("local calls det/rec/order = %d/%d/%d during the outage", local[0].Load(), local[1].Load(), local[2].Load())
+	}
+	if st := g.m.rem.r.Status(); st.Ready {
+		t.Fatalf("the remote reads ready during the outage")
+	}
+
+	// Back. The status does not claim the remote before a probe has found it, and the first conversion probes.
+	g.srv.SetFault("")
+	before := [3]int{g.srv.Count(http.MethodPost, "/indra_det/infer"), g.srv.Count(http.MethodPost, "/indra_rec/infer"), g.srv.Count(http.MethodPost, "/indra_order/infer")}
+	localBefore := [3]int32{local[0].Load(), local[1].Load(), local[2].Load()}
+	if got := convert(2); got != want {
+		t.Fatalf("after recovery: %q, want %q", got, want)
+	}
+	for i, name := range []string{"det", "rec", "order"} {
+		if n := g.srv.Count(http.MethodPost, "/indra_"+name+"/infer") - before[i]; n == 0 {
+			t.Errorf("indra %s did not run on the server in the first conversion after recovery", name)
+		}
+		if n := local[i].Load() - localBefore[i]; n != 0 {
+			t.Errorf("indra %s ran %d times locally in the first conversion after recovery", name, n)
+		}
+	}
+	if st := g.m.rem.r.Status(); !st.Ready {
+		t.Errorf("the remote does not read ready after recovery")
+	}
+	for _, stage := range []string{"indra det", "indra rec", "indra order"} {
+		if n := strings.Count(logs.String(), "remote "+stage+" is back"); n != 1 {
+			t.Errorf("%q is back: %d lines, want 1:\n%s", stage, n, logs)
+		}
 	}
 }
