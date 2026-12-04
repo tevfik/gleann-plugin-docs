@@ -215,14 +215,15 @@ func TestPPOCRServerGoingDownMidDocument(t *testing.T) {
 	}
 }
 
-// Whatever the mode, an outage never gives a document whose scanned pages are empty.
-func TestOutageNeverReturnsAnEmptyScannedDocument(t *testing.T) {
+// scannedPDF is a PDF of n pages with no text layer whose rendered pages are the fixture, with fake poppler tools.
+func scannedPDF(t *testing.T, n int) string {
+	t.Helper()
 	if runtime.GOOS == "windows" {
 		t.Skip("the fake poppler tools are shell scripts")
 	}
 	tools := t.TempDir()
 	for name, body := range map[string]string{
-		"pdftotext": `printf ' \f \f'`,
+		"pdftotext": `printf '` + strings.Repeat(" \\f", n) + `'`,
 		"pdftoppm":  `for last; do :; done; cp "` + fixtureAbs(t) + `" "${last}-1.png"`,
 	} {
 		if err := os.WriteFile(filepath.Join(tools, name), []byte("#!/bin/sh\n"+body+"\n"), 0o755); err != nil {
@@ -234,12 +235,22 @@ func TestOutageNeverReturnsAnEmptyScannedDocument(t *testing.T) {
 	if err := os.WriteFile(pdf, []byte("%PDF-1.4\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	return pdf
+}
+
+// Whatever the mode and the engine, an outage never gives a document whose scanned pages are empty.
+func TestOutageNeverReturnsAnEmptyScannedDocument(t *testing.T) {
+	pdf := scannedPDF(t, 2)
 	t.Setenv(docparser.LibEnv, filepath.Join(t.TempDir(), "no-libonnxruntime.so"))
 	for _, mode := range []string{"local", "error"} {
-		eng := ppocrEngine(t, closedAddr(t), mode, dictOnly(t))
-		md, _, err := eng.Convert(context.Background(), pdf)
-		if !errors.Is(err, ErrBackendUnavailable) || md != "" {
-			t.Errorf("%s: md = %q, err = %v; want no document and ErrBackendUnavailable", mode, md, err)
+		for name, start := range map[string]func() *EIFDoclingEngine{
+			"paddle": func() *EIFDoclingEngine { return ppocrEngine(t, closedAddr(t), mode, dictOnly(t)) },
+			"indra":  func() *EIFDoclingEngine { e, _ := indraEngine(t, closedAddr(t), mode); return e },
+		} {
+			md, _, err := start().Convert(context.Background(), pdf)
+			if !errors.Is(err, ErrBackendUnavailable) || !errors.Is(err, oip.ErrInferUnavailable) || md != "" {
+				t.Errorf("%s, %s: md = %q, err = %v; want no document and ErrBackendUnavailable", name, mode, md, err)
+			}
 		}
 	}
 }
@@ -304,5 +315,19 @@ func TestIndraOutageErrorModeAndMissingWeights(t *testing.T) {
 	miss, _ := st["fallback_missing"].([]string)
 	if st["fallback"] != "local" || st["fallback_ready"] != false || len(miss) != 4 { // det, rec, order, onnxruntime
 		t.Errorf("health = %v", st)
+	}
+}
+
+// A legacy Office file converts twice (to OOXML, then again): the hint of error mode is added once.
+func TestExplainOutageAddsTheHintOnce(t *testing.T) {
+	eng := ppocrEngine(t, closedAddr(t), "error", dictOnly(t))
+	err := oip.Unavailable("unreachable", "x")
+	once := eng.explainOutage(err)
+	twice := eng.explainOutage(once)
+	if once.Error() != twice.Error() || strings.Count(twice.Error(), "infer_fallback=error") != 1 || !errors.Is(twice, oip.ErrInferUnavailable) {
+		t.Errorf("once %q, twice %q", once, twice)
+	}
+	if plain := errors.New("not an outage"); eng.explainOutage(plain) != plain {
+		t.Error("an error that is not an outage was changed")
 	}
 }

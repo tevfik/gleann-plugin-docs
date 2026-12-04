@@ -216,7 +216,7 @@ func TestServerGoingDownMidDocumentFallsBackOnLaterPages(t *testing.T) {
 	}
 }
 
-func TestFallbackMissingNeedsNoDownloadsAndSeesPartialFiles(t *testing.T) {
+func TestFallbackMissingNeedsNoDownloadsAndOnlyStatsFiles(t *testing.T) {
 	prof, _ := ProfileByName("latin")
 	dir := t.TempDir()
 	t.Setenv(LibEnv, filepath.Join(t.TempDir(), "none.so"))
@@ -230,12 +230,12 @@ func TestFallbackMissingNeedsNoDownloadsAndSeesPartialFiles(t *testing.T) {
 	if got := FallbackMissing(dir, specs, false); len(got) != 3 {
 		t.Errorf("without the runtime: %v", got)
 	}
-	// A file of the wrong size is a partial download, not an installed model.
+	// A file that is there counts, whatever its size: an image may ship its own weights.
 	if err := os.WriteFile(filepath.Join(dir, LayoutModel.File), []byte("x"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if got := FallbackMissing(dir, specs[:1], false); len(got) != 1 {
-		t.Errorf("a partial file counts as installed: %v", got)
+	if got := FallbackMissing(dir, specs[:1], false); len(got) != 0 {
+		t.Errorf("an existing file counts as missing: %v", got)
 	}
 	if got := FallbackSpecs(prof, []string{StageDet}); len(got) != 1 || got[0].File != prof.Det.File {
 		t.Errorf("one stage: %v", got)
