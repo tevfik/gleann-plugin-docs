@@ -10,6 +10,7 @@ import (
 
 	"github.com/tevfik/gleann-plugin-docs/internal/docparser"
 	"github.com/tevfik/gleann-plugin-docs/internal/oip"
+	"github.com/tevfik/gleann-plugin-docs/internal/oip/oiptest"
 )
 
 // misconfigurations of the server, and the kind the logs and /health name them by
@@ -176,5 +177,63 @@ func TestFirstConversionAfterRecoveryRunsEveryStageRemotely(t *testing.T) {
 		if n := strings.Count(logs.String(), "remote "+stage+" is back"); n != 1 {
 			t.Errorf("%q is back: %d lines, want 1:\n%s", stage, n, logs)
 		}
+	}
+}
+
+// The server swaps what a model name serves while the plugin runs and stays ready: the call that meets it is an
+// outage of kind model_mismatch (the status says so, once in the log), the page is read locally in local mode or
+// fails with an ErrInferUnavailable in error mode, and the next probe finds the model again.
+func TestModelSwappedMidRunIsAMismatchOutage(t *testing.T) {
+	swapped := func() *oiptest.Model {
+		m := detModel()
+		m.Inputs = []oip.TensorMeta{tmeta("other", 1, 3, 64, 64)}
+		m.Infer = func(map[string]oip.Tensor) ([]oip.Tensor, error) { return nil, errors.New("another model now") }
+		return m
+	}
+	for _, mode := range []string{docparser.FallbackLocal, docparser.FallbackError} {
+		t.Run(mode, func(t *testing.T) {
+			g := newRig(t, rigOpts{fallback: mode})
+			localStages(t, g)
+			g.probe(t)
+			p := &Parser{m: g.m, NoDeskew: true}
+			want, err := p.ParsePage(context.Background(), levelPage())
+			if err != nil {
+				t.Fatal(err)
+			}
+			logs := logsTo(t)
+			g.srv.SetModel("indra_det", swapped())
+
+			got, err := p.ParsePage(context.Background(), levelPage())
+			if mode == docparser.FallbackError {
+				if !errors.Is(err, oip.ErrInferUnavailable) || oip.Kind(err) != "model mismatch" || got != "" {
+					t.Fatalf("got %q, %v; want a model mismatch outage", got, err)
+				}
+			} else {
+				if err != nil || got != want {
+					t.Fatalf("got %q, %v; want %q", got, err, want)
+				}
+				// One line per stage, however many pages.
+				for _, stage := range []string{"indra det", "indra rec", "indra order"} {
+					if n := strings.Count(logs.String(), "remote "+stage+" is unavailable (model_mismatch"); n != 1 {
+						t.Errorf("%s: %d log lines naming the mismatch, want 1:\n%s", stage, n, logs)
+					}
+				}
+			}
+			st := g.m.rem.r.Status()
+			if st.Ready || st.Reason != "model mismatch" {
+				t.Fatalf("status = %+v, want not ready with the reason model mismatch", st)
+			}
+
+			// The model is back; the next probe recovers and the remote is used again.
+			g.srv.SetModel("indra_det", detModel())
+			g.probe(t)
+			before := g.srv.Count(http.MethodPost, "/indra_det/infer")
+			if got, err := p.ParsePage(context.Background(), levelPage()); err != nil || got != want {
+				t.Fatalf("after recovery: %q, %v", got, err)
+			}
+			if g.srv.Count(http.MethodPost, "/indra_det/infer") == before {
+				t.Errorf("the detector did not run on the server after recovery")
+			}
+		})
 	}
 }

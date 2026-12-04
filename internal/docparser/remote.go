@@ -418,9 +418,18 @@ func (r *Remote) Infer(ctx context.Context, stage string, in func(StageNames) []
 	r.mu.Lock()
 	names := r.names[stage]
 	r.mu.Unlock()
+	started := r.now()
 	res, err := r.client.Infer(ctx, r.refs[stage], in(names), outputs(names))
 	if err != nil && errors.Is(err, oip.ErrInferUnavailable) {
 		r.markDown(err)
+	} else if err != nil && modelMayHaveChanged(err) {
+		// A malformed answer or a refusal of one call is the page's problem, unless the server now serves another
+		// model under the name (a rollout while the plugin runs): only the metadata tells. Probing again says; a
+		// mismatch or any other unusable state is an outage from now on (fallback, or 503 in error mode), and the
+		// next probe finds the model again when it is back.
+		if perr := r.probeSince(ctx, started); perr != nil && errors.Is(perr, oip.ErrInferUnavailable) {
+			return nil, perr
+		}
 	}
 	return res, err
 }
@@ -692,3 +701,13 @@ func CleanText(s string, n int) string { return clean(s, n) }
 
 // ShapeText formats a tensor shape for messages: [1,1,-1,-1].
 func ShapeText(s []int64) string { return shapeText(s) }
+
+// modelMayHaveChanged reports whether a failed call could be the sign of a model that no longer is what the plugin
+// probed: a malformed answer, or the server refusing the call (HTTP 4xx or 500).
+func modelMayHaveChanged(err error) bool {
+	if errors.Is(err, oip.ErrBadResponse) {
+		return true
+	}
+	var se *oip.StatusError
+	return errors.As(err, &se) && se.Code >= 400
+}
