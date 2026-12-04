@@ -209,6 +209,23 @@ func (r *Remote) NoteStage(stage string, err error) {
 	}
 }
 
+// StageOutages is what each stage's last call did: the kind of the outage it ran locally for (or failed with),
+// for the stages whose last call did not run on the remote. A stage that is absent ran remotely, or has not run.
+func (r *Remote) StageOutages() map[string]string {
+	out := map[string]string{}
+	if r == nil {
+		return out
+	}
+	r.nmu.Lock()
+	defer r.nmu.Unlock()
+	for stage, kind := range r.stageKinds {
+		if kind != "" {
+			out[stage] = kind
+		}
+	}
+	return out
+}
+
 // lazyRunner opens a local runner the first time an outage needs it and closes it after an idle period. A failed
 // open is not remembered: weights installed afterwards (models download) are picked up by the next page without a
 // restart. A runner is only closed while no page uses it: acquire counts the users, and the idle timer and close

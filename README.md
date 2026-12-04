@@ -265,7 +265,7 @@ needs is *unavailable*. What happens then is `infer_fallback`:
 
 With `local`, a refused key, a redirect or a mismatch is read locally too, so a misconfiguration does not fail the
 conversions. It is visible in `/health` (below) and in the `[infer]` log lines; watch those. The fallback uses this
-machine's CPU and memory, and the local sessions stay loaded until the plugin restarts.
+machine's CPU and memory, and the local sessions are closed again after `infer_fallback_idle` (default 10 minutes) without a page.
 
 A scanned page, or a picture in an Office file, that a stage failed to read ends the conversion: an outage, or a local
 model that opened and failed to run, is a 503; anything else (a malformed answer, an Indra page over the order limit

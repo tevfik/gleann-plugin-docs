@@ -94,7 +94,8 @@ type Remote struct {
 
 	nmu        sync.Mutex
 	rechecked  map[string]time.Time // stage -> when a recheck last found the model fine
-	stageKinds map[string]string    // stage -> kind of the outage it runs locally for, "" while remote (see NoteStage)
+	flights    map[string]*recheckFlight
+	stageKinds map[string]string // stage -> kind of the outage it runs locally for, "" while remote (see NoteStage)
 
 	mu         sync.Mutex
 	ready      bool
@@ -725,25 +726,57 @@ func (r *Remote) Recheck(ctx context.Context, stage string, since time.Time, err
 	if r == nil || err == nil || !modelMayHaveChanged(err) {
 		return nil
 	}
-	now := r.now()
 	r.nmu.Lock()
-	if last, ok := r.rechecked[stage]; ok && now.Sub(last) < minReprobe {
+	if last, ok := r.rechecked[stage]; ok && r.now().Sub(last) < minReprobe {
 		r.nmu.Unlock()
 		return nil
 	}
-	if r.rechecked == nil {
-		r.rechecked = map[string]time.Time{}
+	if f := r.flights[stage]; f != nil {
+		// A sibling call of the stage is already probing: its answer is this call's answer.
+		r.nmu.Unlock()
+		select {
+		case <-f.done:
+			return f.err
+		case <-ctx.Done():
+			return nil
+		}
 	}
-	r.rechecked[stage] = now
+	f := &recheckFlight{done: make(chan struct{})}
+	if r.flights == nil {
+		r.flights = map[string]*recheckFlight{}
+	}
+	r.flights[stage] = f
 	r.nmu.Unlock()
-	if perr := r.probeSince(ctx, since); perr != nil && errors.Is(perr, oip.ErrInferUnavailable) {
-		return perr
+
+	// The probe must not die with the call that asked for it: when one of several calls in flight fails, the
+	// caller cancels its siblings, and a cancelled probe learns nothing. It has its own timeout.
+	pctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), probeTimeout+time.Second)
+	perr := r.probeSince(pctx, since)
+	cancel()
+	switch {
+	case perr != nil && errors.Is(perr, oip.ErrInferUnavailable):
+		f.err = perr
+	case perr == nil:
+		r.nmu.Lock()
+		if r.rechecked == nil {
+			r.rechecked = map[string]time.Time{}
+		}
+		r.rechecked[stage] = r.now() // only a probe that finished and found the model fine counts
+		r.nmu.Unlock()
 	}
-	return nil
+	r.nmu.Lock()
+	delete(r.flights, stage)
+	r.nmu.Unlock()
+	close(f.done)
+	return f.err
 }
 
-// recheckedErr is err, or the outage error when Recheck finds that the model is not what the plugin probed. It is for the
-// callers' own checks of an answer (shape, class count), which return oip.ErrBadResponse after Infer succeeded.
+// recheckFlight is a recheck in progress: the calls of the stage that fail meanwhile wait for it.
+type recheckFlight struct {
+	done chan struct{}
+	err  error
+}
+
 func (r *Remote) recheckedErr(ctx context.Context, stage string, since time.Time, err error) error {
 	if err == nil {
 		return nil

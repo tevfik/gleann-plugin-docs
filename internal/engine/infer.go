@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"sort"
 	"strings"
 
 	"github.com/tevfik/gleann-plugin-docs/internal/config"
@@ -180,7 +181,12 @@ func (e *EIFDoclingEngine) InferenceStatus() map[string]any {
 	// Per remote stage: where it runs now. A stage whose remote is unavailable runs on its local model
 	// ("fallback") or, when that cannot run, fails its conversions ("unavailable"); either way the remote
 	// (accelerator) path is not in use and the inference status is "degraded".
+	// A passed probe closes the circuit, but a server that answers ready and then refuses every call (an
+	// overloaded one) still leaves every page on the local model: a stage whose last call ran on the fallback
+	// stays "fallback", with its kind, until a call of that stage succeeds remotely.
+	outages := r.StageOutages()
 	states := map[string]any{}
+	var worn []string
 	for stage, where := range st.Stages {
 		if where != "remote" {
 			continue
@@ -192,12 +198,23 @@ func (e *EIFDoclingEngine) InferenceStatus() map[string]any {
 				s["state"] = "fallback"
 			}
 			s["kind"] = out["remote"]
+		} else if kind := outages[stage]; kind != "" {
+			s["state"] = "unavailable"
+			if fb.Mode == docparser.FallbackLocal && fb.Ready {
+				s["state"] = "fallback"
+			}
+			s["kind"] = kind
+			worn = append(worn, stage)
 		}
 		states[stage] = s
 	}
 	out["stage_state"] = states
-	if down {
+	if down || len(worn) > 0 {
 		out["status"] = "degraded"
+	}
+	if !down && len(worn) > 0 {
+		sort.Strings(worn)
+		out["remote"] = outages[worn[0]]
 	}
 	if fb.Mode == docparser.FallbackLocal {
 		out["fallback_ready"] = fb.Ready

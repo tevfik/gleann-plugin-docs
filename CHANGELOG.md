@@ -62,7 +62,7 @@
 ### Changed
 - With `local`, a refused key, a redirect or a model mismatch is also read on the local models, so such a
   misconfiguration no longer fails conversions: watch `/health` (`degraded`, `stage_state`) and the `[infer]` log lines.
-  The fallback uses this machine's CPU and memory, and the local sessions stay loaded until a restart. Like other
+  The fallback uses this machine's CPU and memory, and the local sessions are closed again after `infer_fallback_idle` (default 10 minutes) without a page. Like other
   settings, `infer_fallback` applies after a restart.
 - A server that is unavailable no longer always fails the conversion: with the new default `infer_fallback=local` and
   the local models installed, the pages are read on this machine. Set `infer_fallback=error` for the previous
