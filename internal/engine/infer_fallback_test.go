@@ -189,6 +189,11 @@ func TestPPOCRServerGoingDownMidDocument(t *testing.T) {
 	if err := os.WriteFile(pdf, []byte("%PDF-1.4\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	// What the fake server reads on the fixture, for page 1 (a server that stays up: its own reading of the page).
+	serverRead, _, err := ppocrEngine(t, oiptest.New(t, oiptest.Models()).URL, "local", models).Convert(context.Background(), fixtureAbs(t))
+	if err != nil || strings.TrimSpace(serverRead) == "" || strings.Contains(serverRead, "Quarterly Inventory Report") {
+		t.Fatalf("the reference reading of the server: %q, %v", serverRead, err)
+	}
 	srv := oiptest.New(t, oiptest.Models())
 	var layouts atomic.Int32
 	srv.Intercept = func(w http.ResponseWriter, r *http.Request) bool {
@@ -204,10 +209,10 @@ func TestPPOCRServerGoingDownMidDocument(t *testing.T) {
 	if err != nil || pages != 3 {
 		t.Fatalf("md = %q, pages = %d, err = %v", md, pages, err)
 	}
-	// Page 1 was read by the fake server, whose canned boxes and text are not the fixture's (so it is some text of
-	// its own, before the first local page); pages 2 and 3 were read by the local models and have the fixture's text.
-	if first := strings.Index(md, "Quarterly Inventory Report"); first <= 0 || strings.TrimSpace(md[:first]) == "" {
-		t.Errorf("page 1 (read by the server) is missing:\n%s", md)
+	// Page 1 was read by the fake server: the document starts with its reading, not with a local page. (The local
+	// reading starts with a heading, so a lost page 1 would leave just "## " before it.)
+	if !strings.HasPrefix(strings.TrimSpace(md), strings.TrimSpace(serverRead)) {
+		t.Errorf("page 1 is missing or differs from the server's reading %q:\n%s", serverRead, md)
 	}
 	if n := strings.Count(md, "Quarterly Inventory Report"); n != 2 {
 		t.Errorf("%d pages read locally, want 2:\n%s", n, md)
@@ -410,5 +415,34 @@ func onePerStage(t *testing.T, logs string) {
 		if n := strings.Count(logs, "remote "+label+" is unavailable"); n > 1 {
 			t.Errorf("%s is logged %d times, want once:\n%s", label, n, logs)
 		}
+	}
+}
+
+// An invalid infer_fallback value used to turn the page parser off, and a PDF with digital and scanned pages then came
+// back without its scanned page. It now means the default: the page is read (here by the server) and the setting shown
+// is the effective one.
+func TestInvalidFallbackValueDoesNotDropScannedPages(t *testing.T) {
+	pdf := layeredPDF(t, digitalText, "")
+	srv := oiptest.New(t, oiptest.Models())
+	logs := captureLogs(t)
+	eng := ppocrEngine(t, srv.URL, "bogus", dictOnly(t))
+	md, pages, err := eng.Convert(context.Background(), pdf)
+	if err != nil || pages != 2 || !strings.Contains(md, "real text layer") {
+		t.Fatalf("md = %q, pages = %d, err = %v", md, pages, err)
+	}
+	// The scanned page is there: the text after the digital page is what the server read.
+	if rest := strings.TrimSpace(strings.TrimPrefix(md, strings.TrimSpace(promoteNumberedHeadings(digitalText)))); rest == "" {
+		t.Errorf("the scanned page is missing:\n%s", md)
+	}
+	if n := strings.Count(logs.String(), `"bogus" is not valid`); n != 1 || strings.Contains(logs.String(), "page parser is off") {
+		t.Errorf("log:\n%s", logs)
+	}
+	if st := eng.InferenceStatus(); st["fallback"] != "local" || st["remote"] != "ready" {
+		t.Errorf("health = %v", st)
+	}
+	// With the server gone and no local models, the scanned page is a 503, not a skipped page.
+	eng = ppocrEngine(t, closedAddr(t), "bogus", dictOnly(t))
+	if md, _, err := eng.Convert(context.Background(), pdf); !errors.Is(err, ErrBackendUnavailable) || md != "" {
+		t.Errorf("md = %q, err = %v; want a 503", md, err)
 	}
 }

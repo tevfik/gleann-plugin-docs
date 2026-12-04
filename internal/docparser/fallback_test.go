@@ -96,10 +96,18 @@ func TestParseFallback(t *testing.T) {
 	if s, _ = InferSettingsFromEnv(func(k string) string { return map[string]string{InferURLEnv: "http://127.0.0.1:1"}[k] }); s.Fallback != FallbackLocal {
 		t.Errorf("default = %q, want local", s.Fallback)
 	}
-	if _, err := InferSettingsFromEnv(func(k string) string {
-		return map[string]string{InferURLEnv: "http://127.0.0.1:1", InferFallbackEnv: "never"}[k]
-	}); err == nil || !strings.Contains(err.Error(), InferFallbackEnv) {
-		t.Errorf("a bad value: %v", err)
+	// A bad value is not an error (it would switch the page parser off): it warns once and means local.
+	logs := captureLog(t)
+	for i := 0; i < 2; i++ {
+		s, err := InferSettingsFromEnv(func(k string) string {
+			return map[string]string{InferURLEnv: "http://127.0.0.1:1", InferFallbackEnv: "never"}[k]
+		})
+		if err != nil || s.Fallback != FallbackLocal {
+			t.Errorf("a bad value: %+v, %v", s, err)
+		}
+	}
+	if n := strings.Count(logs.String(), `"never" is not valid`); n != 1 || !strings.Contains(logs.String(), "want local or error") {
+		t.Errorf("the warning is logged %d times:\n%s", n, logs)
 	}
 }
 
