@@ -62,8 +62,7 @@ func (r *Remote) UsesLocalFallback(ctx context.Context, err error) bool {
 // remote error, and stays an oip.ErrInferUnavailable so that the conversion
 // fails with a 503 and Retry-After.
 func FallbackFailed(stage string, remoteErr, localErr error) error {
-	return fmt.Errorf("%s: the remote stage failed (%s) and its local fallback is not available (%w): %w",
-		stage, oip.Detail(remoteErr), localErr, remoteErr)
+	return fmt.Errorf("%s: the local fallback is not available (%w); the remote stage failed: %w", stage, localErr, remoteErr)
 }
 
 // FallbackNotes holds what one conversion has already said, so that an outage
@@ -259,8 +258,8 @@ func FallbackMissing(dir string, specs []ModelSpec, needORT bool) []string {
 
 // FallbackMissingError is nil when FallbackMissing finds nothing missing, else an error that names each file with
 // its path and the ONNX Runtime problem, for the message of an outage that cannot fall back. It wraps
-// ErrModelMissing when a model file is absent.
-func FallbackMissingError(dir string, specs []ModelSpec, needORT bool) error {
+// ErrModelMissing when a model file is absent. install is the command that fetches the files.
+func FallbackMissingError(dir string, specs []ModelSpec, needORT bool, install string) error {
 	if dir == "" {
 		dir = ModelDir()
 	}
@@ -278,7 +277,7 @@ func FallbackMissingError(dir string, specs []ModelSpec, needORT bool) error {
 	if len(parts) == 0 {
 		return nil
 	}
-	msg := "missing: " + strings.Join(parts, "; ") + " (nothing is downloaded at run time; `gleann-plugin-docs models download` installs the files)"
+	msg := "missing: " + strings.Join(parts, "; ") + " (nothing is downloaded at run time; `" + install + "` installs the files)"
 	if files {
 		return fmt.Errorf("%w: %s", ErrModelMissing, msg)
 	}

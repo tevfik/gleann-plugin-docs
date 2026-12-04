@@ -55,7 +55,7 @@ func newLayoutDetector(dir string, intraThreads int, remote *Remote) (*LayoutDet
 		if remote.Fallback() == FallbackLocal {
 			run = &fbLayout{remote: run, r: remote, local: lazyRunner[layoutRunner]{
 				open: func() (layoutRunner, error) {
-					if err := FallbackMissingError(dir, []ModelSpec{LayoutModel}, true); err != nil {
+					if err := FallbackMissingError(dir, []ModelSpec{LayoutModel}, true, "gleann-plugin-docs models download"); err != nil {
 						return nil, err
 					}
 					return openLocalLayout(dir, intraThreads)
