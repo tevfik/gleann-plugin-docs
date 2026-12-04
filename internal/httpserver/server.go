@@ -597,7 +597,7 @@ func writeError(w http.ResponseWriter, code int, msg string) {
 const (
 	pathSeg   = `[^/\\\s:;,"'()<>|]+(?: [^/\\\s:;,"'()<>|]+)*`
 	pathWord  = `[^/\\\s:;,"'()<>|]+`
-	pathExt   = pathWord + `(?: ` + pathWord + `)*?\.[A-Za-z0-9]{1,6}\b`
+	pathExt   = pathWord + `(?: ` + pathWord + `)*?\.[A-Za-z][A-Za-z0-9]{0,5}\b`
 	pathStart = "(^|[\\s\"'(=\\[:<`])"
 )
 
@@ -605,7 +605,7 @@ var (
 	unixPathRe = regexp.MustCompile(pathStart + `((?:file://)?(?:~/|/)(?:` + pathSeg + `/)*(?:` + pathExt + `|` + pathWord + `))`)
 	winPathRe  = regexp.MustCompile(pathStart + `([A-Za-z]:[\\/](?:(?:` + pathSeg + `[\\/])+(?:` + pathExt + `|` + pathWord + `)|` + pathExt + `))`)
 	uncPathRe  = regexp.MustCompile(pathStart + `(\\\\` + pathWord + `(?:\\` + pathSeg + `)+)`)
-	extRe      = regexp.MustCompile(`\.[A-Za-z0-9]{1,6}$`)
+	extRe      = regexp.MustCompile(`\.[A-Za-z][A-Za-z0-9]{0,5}$`)
 	// Roots that no API path of the inference server lives under.
 	systemRoots = []string{"/home/", "/usr/", "/opt/", "/var/", "/tmp/", "/etc/", "/srv/", "/root/", "/Users/", "/mnt/",
 		"/Volumes/", "/private/", "/lib/", "/bin/", "/snap/", "/nix/", "/proc/", "/dev/", "/run/", "/data/", "/media/", "/Library/", "/Applications/"}
@@ -617,7 +617,7 @@ var (
 // directories are masked first, then every absolute path is cut to its file
 // name: Unix paths under a system root or with a file extension, "~/", "file://"
 // and Windows drive and UNC paths. URL paths of the inference server
-// ("POST /v2/models/x/infer") and text such as "a:\d+" stay as they are.
+// ("POST /v2/models/x/infer", "/v2/models/det/versions/1.2") and text such as "a:\d+" stay as they are.
 func maskPaths(msg string) string {
 	msg = maskTempPaths(msg)
 	base := func(p string) string {
@@ -635,6 +635,8 @@ func maskPaths(msg string) string {
 			return sub[1] + base(sub[2])
 		})
 	}
+	repl(winPathRe, func(string) bool { return true })
+	repl(uncPathRe, func(string) bool { return true })
 	repl(unixPathRe, func(p string) bool {
 		if strings.HasPrefix(p, "file://") || strings.HasPrefix(p, "~/") || extRe.MatchString(p) {
 			return true
@@ -646,8 +648,6 @@ func maskPaths(msg string) string {
 		}
 		return false
 	})
-	repl(winPathRe, func(string) bool { return true })
-	repl(uncPathRe, func(string) bool { return true })
 	return msg
 }
 
