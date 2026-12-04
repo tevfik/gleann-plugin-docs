@@ -65,6 +65,11 @@
   `/health` request).
 
 ### Changed
+- Status codes by whose fault a failed read is. 422 stays for "this document cannot be read": a damaged PDF (pdftoppm
+  exit 1 to 3), a malformed answer, a stage that answers 4xx for the input (this includes a standalone picture, which
+  used to give 500), a page over the order limit, a picture that does not decode. A failure of the service is now 500
+  (`ErrInternal`): a VLM that cannot load, a full disk, a pdftoppm that crashed, a local model that fails to run in an
+  all-local setup. A 5xx of the inference server is 503. They used to answer 422 for any untyped failure.
 - With `local`, a refused key, a redirect or a model mismatch is also read on the local models, so such a
   misconfiguration no longer fails conversions: watch `/health` (`degraded`, `stage_state`) and the `[infer]` log lines.
   The fallback uses this machine's CPU and memory, and the local sessions are closed again after `infer_fallback_idle` (default 10 minutes) without a page. Like other

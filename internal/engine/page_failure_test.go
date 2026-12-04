@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"github.com/tevfik/gleann-plugin-docs/internal/docparser"
+	"github.com/tevfik/gleann-plugin-docs/internal/indra"
 	"github.com/tevfik/gleann-plugin-docs/internal/oip"
 )
 
@@ -74,7 +75,7 @@ func TestScannedPageFailureEndsTheConversion(t *testing.T) {
 		want        string
 	}{
 		{"bad response", fmt.Errorf("text recognition: %w: output is missing", oip.ErrBadResponse), false, "OCR failed on page %d"},
-		{"over the order limit", errors.New("indra order: 900 lines are over what the server orders and the local order model is not available"), false, "OCR failed on page %d"},
+		{"over the order limit", fmt.Errorf("%w: 900 lines are over what the server orders and the local order model is not available", indra.ErrOrderLimit), false, "OCR failed on page %d"},
 		{"outage", outage, true, "unavailable"},
 		{"local run after a fallback", docparser.FallbackRunFailed("text recognition", outage, errors.New("logits shape [1 2 3]")), true, "failed to run"},
 	}

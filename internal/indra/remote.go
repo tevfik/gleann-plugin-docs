@@ -636,7 +636,7 @@ func (m *Model) orderLogits(g *Gray, lines []Line, feats []float32) (a, cls, sam
 			}
 		}
 		if lerr := m.ensureLocalOrder(); lerr != nil {
-			return nil, nil, nil, fmt.Errorf("indra order: %d lines are over what the server orders (limit %d or refused) and the local order model is not available: %w", n, m.rem.orderLines, lerr)
+			return nil, nil, nil, fmt.Errorf("%w: %d lines are over what the server orders (limit %d or refused) and the local order model is not available: %w", ErrOrderLimit, n, m.rem.orderLines, lerr)
 		}
 	}
 	if m.orderLocal != nil {
