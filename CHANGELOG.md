@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [1.8.0] — 2026-12-05
+
 ### Added
 - `infer_fallback` (`GLEANN_DOCS_INFER_FALLBACK`, `local` or `error`, default `local`): what a remote stage does when
   the Open Inference server is unavailable (down, unreachable, not ready, key refused, model gone). With `local` the
