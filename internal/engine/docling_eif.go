@@ -662,7 +662,9 @@ func renderPDFPagesDPI(ctx context.Context, pdfPath string, first, last, dpi int
 	}
 	cleanup := func() { os.RemoveAll(tmpDir) }
 
-	args := []string{"-png", "-r", strconv.Itoa(dpi)}
+	// TIFF, not PNG: poppler's PNG writer (zlib) took 5.8 s for one 150 dpi A4 page on a Cortex-A65 core, the TIFF
+	// 0.4 s; the page images are temporary and read back here (golang.org/x/image/tiff is registered in images.go).
+	args := []string{"-tiff", "-r", strconv.Itoa(dpi)}
 	if first > 0 {
 		args = append(args, "-f", strconv.Itoa(first), "-l", strconv.Itoa(last))
 	}
@@ -676,13 +678,13 @@ func renderPDFPagesDPI(ctx context.Context, pdfPath string, first, last, dpi int
 		return nil, func() {}, renderError(ctx, err, stderr.String())
 	}
 
-	matches, _ := filepath.Glob(filepath.Join(tmpDir, "page-*.png"))
+	matches, _ := filepath.Glob(filepath.Join(tmpDir, "page-*.tif"))
 	if len(matches) == 0 {
 		cleanup()
 		return nil, func() {}, fmt.Errorf("%w: pdftoppm rendered no page image", ErrPageUnreadable)
 	}
 	sort.Slice(matches, func(i, j int) bool { return extractPageNumber(matches[i]) < extractPageNumber(matches[j]) })
-	// A page with a huge MediaBox renders to a huge PNG; refuse it before any decoder allocates for it.
+	// A page with a huge MediaBox renders to a huge image; refuse it before any decoder allocates for it.
 	for _, m := range matches {
 		if err := checkImageFile(m); err != nil {
 			cleanup()
@@ -946,7 +948,7 @@ func (e *EIFDoclingEngine) convertPDFAllVLM(ctx context.Context, pdfPath string)
 func extractPageNumber(path string) int {
 	base := filepath.Base(path)
 	base = strings.TrimPrefix(base, "page-")
-	base = strings.TrimSuffix(base, ".png")
+	base = strings.TrimSuffix(strings.TrimSuffix(base, ".png"), ".tif")
 	n, _ := strconv.Atoi(base)
 	return n
 }
