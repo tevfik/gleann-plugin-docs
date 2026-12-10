@@ -2,6 +2,19 @@
 
 ## [Unreleased]
 
+## [1.8.2] — 2026-12-10
+
+### Added
+- **Digital PDF picture text OCR (`GLEANN_DOCLING_FIGURE_TEXT`):** On digital PDF pages, layout regions containing no text-layer words (charts, screenshots, scanned inserts) are now read via the ONNX page parser (`docparser` or `indra`, sharing the cached layout pass) and appended as `> Picture text:` blocks. Set `GLEANN_DOCLING_FIGURE_TEXT=0` to disable.
+- **`GET /health` operational counters:** Added `pid`, `busy` (in-flight conversions), `served`, and `failed` counters for long-running service deployments.
+
+### Changed
+- **Inline picture text in DOCX and PPTX:** Embedded image OCR text is now placed inline as `> Picture text:` blocks right where each picture stands (after its caption or table) instead of appended at the end of the document; unanchored media (headers/footers) still use trailing sections.
+- **Selective digital PDF layout (`GLEANN_DOCLING_LAYOUT_ALL_PAGES`):** Digital PDF pages are now rendered and passed to the layout model only when `pdfimages -list` detects a non-furniture image (≥ 64 px, not repeated on >50% of pages) or the text layer looks tabular (numeric or text-heavy tables). Set `GLEANN_DOCLING_LAYOUT_ALL_PAGES=1` to restore running layout on every digital page.
+
+### Fixed
+- **Per-conversion panic isolation:** Panics inside worker goroutines (`docparser` layout/OCR batches, remote Indra line workers) and `/convert` are now recovered into a single-file HTTP 500 error with a stack trace log instead of terminating the plugin process.
+
 ## [1.8.1] — 2026-12-10
 
 ### Changed
