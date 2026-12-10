@@ -111,6 +111,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"image"
 	"log"
 	"os"
 	"os/exec"
@@ -870,24 +871,84 @@ func (e *EIFDoclingEngine) readDigitalPage(ctx context.Context, pdfPath string, 
 	if err != nil {
 		return text
 	}
-	tables, err := e.hybrid.TableBoxes(ctx, img)
-	if err != nil {
+	bp, bpErr := pdfPageBBox(ctx, pdfPath, page)
+	scale := 0.0
+	if bpErr == nil && bp.Width > 0 {
+		scale = float64(img.Bounds().Dx()) / bp.Width
+	}
+	md := text
+	if tables, err := e.hybrid.TableBoxes(ctx, img); err != nil {
 		e.noteTableFailure(err)
-		return text
+		return text // the layout is unusable for this page: no picture text either
+	} else if len(tables) > 0 && scale > 0 {
+		if spliced, ok := spliceTables(bp, scale, tables); ok {
+			md = spliced
+		}
 	}
-	if len(tables) == 0 {
-		return text
-	}
-	bp, err := pdfPageBBox(ctx, pdfPath, page)
-	if err != nil || bp.Width <= 0 {
-		return text
-	}
-	md, ok := spliceTables(bp, float64(img.Bounds().Dx())/bp.Width, tables)
-	if !ok {
-		return text
+	// What is drawn rather than written (chart labels and values, screenshots, pictures of tables, scanned
+	// inserts) is not in the text layer: read every layout region that holds no text-layer word with the OCR and
+	// keep its text under the page, marked as picture text. GLEANN_DOCLING_FIGURE_TEXT=0 switches it off.
+	if scale > 0 && !envExplicitlyDisabled(envFigure) {
+		for _, t := range pictureTexts(ctx, e.hybrid, img, bp, scale, md) {
+			md += "\n\n> Picture text: " + t
+		}
 	}
 	return md
 }
+
+// pictureTexts reads the layout regions of a rendered digital page that contain no word of its text layer, and
+// returns their OCR text, leaving out what the page text already has.
+func pictureTexts(ctx context.Context, pp pageParser, img image.Image, bp bboxPage, scale float64, pageText string) []string {
+	p, ok := pp.(regionReader)
+	if !ok {
+		return nil
+	}
+	blocks, err := p.LayoutBlocks(img)
+	if err != nil {
+		log.Printf("[docling-eif] picture text: layout: %v", err)
+		return nil
+	}
+	b := img.Bounds()
+	minArea := b.Dx() * b.Dy() / 5000 // skip specks (under 0.02% of the page; one line in a small picture is more)
+	have := normSpace(pageText)
+	var out []string
+	for _, blk := range blocks {
+		if ctx.Err() != nil {
+			return out
+		}
+		r := blk.Rect
+		if r.Dx()*r.Dy() < minArea || wordsInside(bp, r, scale) > 0 {
+			continue
+		}
+		t, err := p.ReadRegion(ctx, img, r)
+		if err != nil {
+			log.Printf("[docling-eif] picture text: %v", err)
+			continue
+		}
+		if t = strings.TrimSpace(t); t != "" && !strings.Contains(have, normSpace(t)) {
+			out = append(out, t)
+		}
+	}
+	return out
+}
+
+// wordsInside counts the text-layer words whose centre lies in r (image pixels; the words are in PDF points).
+func wordsInside(bp bboxPage, r image.Rectangle, scale float64) int {
+	n := 0
+	for _, blk := range bp.Blocks {
+		for _, ln := range blk.Lines {
+			for _, w := range ln.Words {
+				x, y := int((w.XMin+w.XMax)/2*scale), int((w.YMin+w.YMax)/2*scale)
+				if image.Pt(x, y).In(r) {
+					n++
+				}
+			}
+		}
+	}
+	return n
+}
+
+func normSpace(s string) string { return strings.Join(strings.Fields(strings.ToLower(s)), " ") }
 
 func (e *EIFDoclingEngine) convertPDFAllVLM(ctx context.Context, pdfPath string) (string, int, error) {
 	_, ob := budgetFrom(ctx)

@@ -48,6 +48,42 @@ type Parser struct {
 	layout *LayoutDetector
 	ocr    *OCR
 	opts   Options
+
+	// The last few images' layouts, so TableBoxes and LayoutBlocks on one digital page detect it once, also while
+	// several pages are read at the same time.
+	lastMu sync.Mutex
+	recent []layoutMemo
+}
+
+type layoutMemo struct {
+	img   image.Image
+	boxes []BoundingBox
+}
+
+const layoutMemoSize = 4
+
+// pageLayout returns the layout blocks of img, reusing a recent result for the same image. The detection itself
+// runs outside the lock (the ONNX session can run concurrently), so pages read in parallel do not wait for each other.
+func (p *Parser) pageLayout(ctx context.Context, img image.Image) ([]BoundingBox, error) {
+	p.lastMu.Lock()
+	for _, m := range p.recent {
+		if m.img == img {
+			p.lastMu.Unlock()
+			return m.boxes, nil
+		}
+	}
+	p.lastMu.Unlock()
+	boxes, err := p.layout.Detect(ctx, img)
+	if err != nil {
+		return nil, err
+	}
+	p.lastMu.Lock()
+	p.recent = append(p.recent, layoutMemo{img, boxes})
+	if len(p.recent) > layoutMemoSize {
+		p.recent = p.recent[len(p.recent)-layoutMemoSize:]
+	}
+	p.lastMu.Unlock()
+	return boxes, nil
 }
 
 // Remote returns the remote stage set, or nil when every stage is local.
@@ -107,7 +143,7 @@ func (p *Parser) Close() error {
 // image pixels. It runs only layout analysis (no OCR), so it is cheap enough to
 // ask of every page of a digital PDF.
 func (p *Parser) TableBoxes(ctx context.Context, img image.Image) ([]image.Rectangle, error) {
-	boxes, err := p.layout.Detect(ctx, img)
+	boxes, err := p.pageLayout(ctx, img)
 	if err != nil {
 		return nil, err
 	}
@@ -118,6 +154,31 @@ func (p *Parser) TableBoxes(ctx context.Context, img image.Image) ([]image.Recta
 		}
 	}
 	return tables, nil
+}
+
+// LayoutBlocks returns the page's layout blocks (text, title, list, table, figure) in image pixels, without nested
+// ones. The detection is shared with TableBoxes for the same image.
+func (p *Parser) LayoutBlocks(img image.Image) ([]BoundingBox, error) {
+	boxes, err := p.pageLayout(context.Background(), img)
+	if err != nil {
+		return nil, err
+	}
+	return dropNested(boxes), nil
+}
+
+// ReadRegion reads the text in one region of the page with the OCR (detection on the upscaled crop, then
+// recognition), confident lines only, in reading order, joined by spaces.
+func (p *Parser) ReadRegion(ctx context.Context, img image.Image, rect image.Rectangle) (string, error) {
+	var t Timings
+	lines, err := p.ocr.ReadBlock(ctx, cropImage(img, rect), max(1, p.opts.Workers), &t)
+	if err != nil {
+		return "", err
+	}
+	var words []string
+	for _, ln := range keepConfident(lines) {
+		words = append(words, strings.TrimSpace(ln.Text))
+	}
+	return strings.Join(words, " "), nil
 }
 
 // ParsePage returns the Markdown of one page image.

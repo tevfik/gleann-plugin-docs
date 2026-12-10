@@ -36,6 +36,9 @@ type Parser struct {
 	idleTimer *time.Timer // unloads the sessions an outage opened, after FallbackIdle without a page
 	idleGen   int
 	closed    bool
+
+	lastImg  image.Image // the image readCached read last, and its page (LayoutBlocks, then ReadRegion)
+	lastPage *page
 }
 
 // NewParser opens the model directory.
@@ -90,6 +93,7 @@ func (p *Parser) Close() error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.closed = true
+	p.lastImg, p.lastPage = nil, nil
 	if p.idleTimer != nil {
 		p.idleTimer.Stop()
 		p.idleTimer = nil
@@ -225,10 +229,7 @@ func (p *Parser) ParsePage(ctx context.Context, img image.Image) (string, error)
 func (p *Parser) TableBoxes(ctx context.Context, img image.Image) ([]image.Rectangle, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.closed {
-		return nil, errParserClosed
-	}
-	pg, err := p.read(ctx, img)
+	pg, err := p.readCached(ctx, img)
 	if err != nil {
 		return nil, err
 	}
@@ -243,4 +244,78 @@ func (p *Parser) TableBoxes(ctx context.Context, img image.Image) ([]image.Recta
 		}
 	}
 	return out, nil
+}
+
+// LayoutBlocks returns Indra's blocks of the page (the order model's grouping of the lines) in image pixels, so
+// the reader can find regions without text-layer words (text in pictures on digital pages); ReadRegion then
+// answers from the same reading of the image instead of reading it again.
+func (p *Parser) LayoutBlocks(img image.Image) ([]docparser.BoundingBox, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	pg, err := p.readCached(context.Background(), img)
+	if err != nil {
+		return nil, err
+	}
+	var out []docparser.BoundingBox
+	for _, b := range pg.blocks {
+		bx := b.Box
+		if pg.skew != 0 {
+			bx = unrotateBox(bx, pg.skew, pg.w, pg.h)
+		}
+		t := docparser.TypeText
+		if b.Class == ClsTable {
+			t = docparser.TypeTable
+		}
+		out = append(out, docparser.BoundingBox{Rect: image.Rect(int(bx[0]), int(bx[1]), int(math.Ceil(bx[2])), int(math.Ceil(bx[3]))), Type: t, Confidence: 1})
+	}
+	return out, nil
+}
+
+// ReadRegion returns the text of the lines whose centre lies in rect (image pixels), in reading order.
+func (p *Parser) ReadRegion(ctx context.Context, img image.Image, rect image.Rectangle) (string, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	pg, err := p.readCached(ctx, img)
+	if err != nil {
+		return "", err
+	}
+	var parts []string
+	var order []int
+	if pg.layout != nil {
+		order = pg.layout.Order
+	}
+	if len(order) != len(pg.lines) {
+		order = make([]int, len(pg.lines))
+		for i := range order {
+			order[i] = i
+		}
+	}
+	for _, i := range order {
+		l := pg.lines[i]
+		bx := l.box
+		if pg.skew != 0 {
+			bx = unrotateBox(bx, pg.skew, pg.w, pg.h)
+		}
+		if image.Pt(int((bx[0]+bx[2])/2), int((bx[1]+bx[3])/2)).In(rect) && strings.TrimSpace(l.text) != "" {
+			parts = append(parts, l.text)
+		}
+	}
+	return strings.Join(parts, "\n"), nil
+}
+
+// readCached reads img once for TableBoxes, LayoutBlocks and the ReadRegion calls that follow them (p.mu held).
+// Only the last image is kept: the reader asks about one digital page at a time per parser.
+func (p *Parser) readCached(ctx context.Context, img image.Image) (*page, error) {
+	if p.closed {
+		return nil, errParserClosed
+	}
+	if p.lastImg == img && p.lastPage != nil {
+		return p.lastPage, nil
+	}
+	pg, err := p.read(ctx, img)
+	if err != nil {
+		return nil, err
+	}
+	p.lastImg, p.lastPage = img, pg
+	return pg, nil
 }

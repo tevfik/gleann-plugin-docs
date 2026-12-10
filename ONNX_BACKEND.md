@@ -43,6 +43,7 @@ GLEANN_DOCLING_ONNX=1 ./bin/gleann-plugin-docs convert scan.pdf
 | `GLEANN_DOCLING_OCR_PROFILE` | `latin` | `latin` (PP-OCRv5, Turkish and 30 other Latin-script languages) or `chinese` (PP-OCRv4, Chinese + English) |
 | `GLEANN_DOCLING_DPI` | `150` | Resolution PDF pages are rasterised at |
 | `GLEANN_DOCLING_ONNX_DEEP` | off | Send table blocks to the VLM (needs `GLEANN_DOCLING_VLM=1`) |
+| `GLEANN_DOCLING_FIGURE_TEXT` | on | On digital PDF pages, read the layout regions that hold no text-layer word (charts, screenshots, pictures of tables) with the page parser and add their text under the page as `> Picture text:` blocks; `0` switches it off. Not with the Tesseract engine (no layout blocks) |
 | `GLEANN_DOCPARSER_MODELS` | `~/.gleann/models/docparser` | Model directory |
 | `GLEANN_DOCPARSER_OFFLINE` | off | Never download missing models (by default they are fetched on first use) |
 | `GLEANN_ORT_LIB` | auto | Path of the ONNX Runtime library |

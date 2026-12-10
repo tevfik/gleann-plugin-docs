@@ -30,6 +30,14 @@ type pageParser interface {
 	Close() error
 }
 
+// regionReader is what a page parser needs for the text inside the pictures of digital pages (pictureTexts): its
+// layout blocks and the text of one region. docparser.Parser and indra.Parser have it; the Tesseract runner has
+// no layout blocks, so the pictures of digital pages are not read with it.
+type regionReader interface {
+	LayoutBlocks(img image.Image) ([]docparser.BoundingBox, error)
+	ReadRegion(ctx context.Context, img image.Image, rect image.Rectangle) (string, error)
+}
+
 // The ONNX hybrid page parser (layout model + PP-OCR) does two jobs:
 //   - on digital PDF pages it finds tables (the text layer alone flattens them),
 //     and the page is then rebuilt from the layout blocks;
@@ -44,6 +52,7 @@ type pageParser interface {
 //	GLEANN_DOCLING_OCR_PROFILE       latin (default, includes Turkish) | chinese
 //	GLEANN_DOCLING_DPI               rasterisation DPI for PDF pages (default 150)
 //	GLEANN_DOCLING_ONNX_DEEP=1       send tables to the VLM (needs GLEANN_DOCLING_VLM=1)
+//	GLEANN_DOCLING_FIGURE_TEXT=0     do not read the text inside pictures on digital PDF pages (default: read it)
 //	GLEANN_DOCPARSER_OFFLINE=1       never download missing models
 //	GLEANN_DOCLING_ONNX_ENGINE=indra use Datalab's Indra OCR models instead of layout + PP-OCR
 //	GLEANN_INDRA_MODELS              Indra model directory (default ~/.gleann/models/indra)
@@ -58,6 +67,7 @@ const (
 	envProfile = "GLEANN_DOCLING_OCR_PROFILE"
 	envDPI     = "GLEANN_DOCLING_DPI"
 	envDeep    = "GLEANN_DOCLING_ONNX_DEEP"
+	envFigure  = "GLEANN_DOCLING_FIGURE_TEXT"
 	envOffline = "GLEANN_DOCPARSER_OFFLINE"
 
 	defaultHybridDPI = 150
