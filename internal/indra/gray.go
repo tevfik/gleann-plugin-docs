@@ -4,6 +4,8 @@ import (
 	"image"
 	"image/color"
 	"math"
+	"runtime"
+	"sync"
 )
 
 // Gray is an 8-bit grayscale page.
@@ -22,12 +24,62 @@ func FromImage(img image.Image) *Gray {
 		}
 		return g
 	}
-	for y := 0; y < g.H; y++ {
+	// Fast paths for the 8-bit RGB pages the PDF renderer and the image decoders return (TIFF, PNG, JPEG via
+	// *image.RGBA / opaque *image.NRGBA): the same integer arithmetic as color.GrayModel on the 16-bit RGBA() values
+	// (v8 * 0x101), so the result is identical, without an interface call per pixel; rows on several goroutines.
+	switch src := img.(type) {
+	case *image.RGBA:
+		g.rows(func(y int) {
+			grayRow(g.Pix[y*g.W:(y+1)*g.W], src.Pix[(y+b.Min.Y-src.Rect.Min.Y)*src.Stride+(b.Min.X-src.Rect.Min.X)*4:])
+		})
+		return g
+	case *image.NRGBA:
+		if src.Opaque() { // NRGBA with alpha 255 everywhere equals RGBA; other alphas take the generic path
+			g.rows(func(y int) {
+				grayRow(g.Pix[y*g.W:(y+1)*g.W], src.Pix[(y+b.Min.Y-src.Rect.Min.Y)*src.Stride+(b.Min.X-src.Rect.Min.X)*4:])
+			})
+			return g
+		}
+	}
+	g.rows(func(y int) {
 		for x := 0; x < g.W; x++ {
 			g.Pix[y*g.W+x] = color.GrayModel.Convert(img.At(b.Min.X+x, b.Min.Y+y)).(color.Gray).Y
 		}
-	}
+	})
 	return g
+}
+
+// grayRow is color.GrayModel for one row of 8-bit RGBA pixels: y = (19595 r + 38470 g + 7471 b + 2^15) >> 24 on 16-bit
+// channels (v * 0x101).
+func grayRow(dst []uint8, rgba []uint8) {
+	for x := range dst {
+		p := rgba[x*4 : x*4+3 : x*4+3]
+		r, gg, bb := uint32(p[0])*0x101, uint32(p[1])*0x101, uint32(p[2])*0x101
+		dst[x] = uint8((19595*r + 38470*gg + 7471*bb + 1<<15) >> 24)
+	}
+}
+
+// rows runs f for every row of g, split into bands on up to min(CPUs, 8) goroutines (the rows are independent).
+func (g *Gray) rows(f func(y int)) {
+	n := max(1, min(runtime.NumCPU(), 8, g.H/64))
+	if n == 1 {
+		for y := 0; y < g.H; y++ {
+			f(y)
+		}
+		return
+	}
+	var wg sync.WaitGroup
+	band := (g.H + n - 1) / n
+	for y0 := 0; y0 < g.H; y0 += band {
+		wg.Add(1)
+		go func(y0, y1 int) {
+			defer wg.Done()
+			for y := y0; y < y1; y++ {
+				f(y)
+			}
+		}(y0, min(y0+band, g.H))
+	}
+	wg.Wait()
 }
 
 // roundEven is Python's round(): halves go to the even neighbour.

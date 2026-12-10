@@ -67,24 +67,45 @@ func (g *Gray) warp(m [6]float64, border int) *Gray {
 		adelta[x] = roundEven(im[0] * float64(x) * scale)
 		bdelta[x] = roundEven(im[3] * float64(x) * scale)
 	}
-	for y := 0; y < g.H; y++ {
+	g.warpRows(out, func(y int) {
 		x0 := roundEven((im[1]*float64(y)+im[2])*scale) + roundDelta
 		y0 := roundEven((im[4]*float64(y)+im[5])*scale) + roundDelta
-		for x := 0; x < g.W; x++ {
+		row := out.Pix[y*g.W : (y+1)*g.W]
+		for x := range row {
 			fx := (x0 + adelta[x]) >> (warpABBits - warpBits)
 			fy := (y0 + bdelta[x]) >> (warpABBits - warpBits)
 			ix, iy := fx>>warpBits, fy>>warpBits
 			ax, ay := int32(fx&(warpTab-1)), int32(fy&(warpTab-1))
+			var p00, p10, p01, p11 int32
+			if ix >= 0 && iy >= 0 && ix+1 < g.W && iy+1 < g.H { // all four inside: read directly (same values as at)
+				i := iy*g.W + ix
+				p00, p10 = int32(g.Pix[i]), int32(g.Pix[i+1])
+				p01, p11 = int32(g.Pix[i+g.W]), int32(g.Pix[i+g.W+1])
+			} else {
+				p00, p10, p01, p11 = at(ix, iy), at(ix+1, iy), at(ix, iy+1), at(ix+1, iy+1)
+			}
 			// the weights are the 1/32 fractions times 2^15 / 32^2, exact in 15 bits
-			s := at(ix, iy)*((warpTab-ax)*(warpTab-ay)*32) +
-				at(ix+1, iy)*(ax*(warpTab-ay)*32) +
-				at(ix, iy+1)*((warpTab-ax)*ay*32) +
-				at(ix+1, iy+1)*(ax*ay*32)
+			s := p00*((warpTab-ax)*(warpTab-ay)*32) +
+				p10*(ax*(warpTab-ay)*32) +
+				p01*((warpTab-ax)*ay*32) +
+				p11*(ax*ay*32)
 			v := (s + 1<<14) >> 15
-			out.Pix[y*g.W+x] = uint8(min(max(v, 0), 255))
+			row[x] = uint8(min(max(v, 0), 255))
 		}
-	}
+	})
 	return out
+}
+
+// warpRows runs f over the rows of out: a page-sized warp (RotatePage) splits its rows over the CPUs; the small
+// thumbnails of the skew search stay on one goroutine (sharpnessAll already scores angles in parallel).
+func (g *Gray) warpRows(out *Gray, f func(y int)) {
+	if g.W*g.H < 1<<20 {
+		for y := 0; y < out.H; y++ {
+			f(y)
+		}
+		return
+	}
+	out.rows(f)
 }
 
 // shrinkTo returns the page area-averaged to side pixels on its longer side (cv2.resize INTER_AREA, bilinear when enlarging, sizes rounded
