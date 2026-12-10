@@ -786,6 +786,14 @@ func (e *EIFDoclingEngine) convertPDF(ctx context.Context, pdfPath string) (stri
 			}
 		}
 	}
+	// Digital pages: the page parser only adds tables rebuilt from the layout and the text of pictures, so a page
+	// without a picture and without table-like text keeps its exact pdftotext text and is not rendered
+	// (GLEANN_DOCLING_LAYOUT_ALL_PAGES=1: every digital page, as before).
+	layoutPage := func(int) bool { return true }
+	if e.hybrid != nil && e.tesseractReader() == nil && !envTrue(envLayoutAll) {
+		pictures := pdfPicturePages(ctx, pdfPath, len(pages))
+		layoutPage = func(i int) bool { return pictures[i+1] || looksTabular(pages[i]) }
+	}
 	for i, t := range pages {
 		if err := ctx.Err(); err != nil {
 			return "", 0, err
@@ -794,7 +802,11 @@ func (e *EIFDoclingEngine) convertPDF(ctx context.Context, pdfPath string) (stri
 			continue
 		}
 		if !needsOCR(i) {
-			page := promoteNumberedHeadings(e.readDigitalPage(ctx, pdfPath, i+1, strings.TrimSpace(t)))
+			text := strings.TrimSpace(t)
+			if layoutPage(i) {
+				text = e.readDigitalPage(ctx, pdfPath, i+1, text)
+			}
+			page := promoteNumberedHeadings(text)
 			if err := chargeText(ob, page); err != nil {
 				return "", 0, err
 			}
@@ -851,6 +863,81 @@ func (e *EIFDoclingEngine) convertPDF(ctx context.Context, pdfPath string) (stri
 		return "", 0, err
 	}
 	return joined, len(pages), nil
+}
+
+// pdfPicturePages returns the pages (1-based) that have a picture, from pdfimages -list. An image object drawn on
+// more than half of the pages of a longer document (a logo, a page border) does not count, nor do images under
+// 64 px a side (icons, rules), masks or stencils. On an error every page counts as having a picture, as before.
+func pdfPicturePages(ctx context.Context, pdfPath string, numPages int) map[int]bool {
+	out, err := runLimited(ctx, imagesListLimit, "pdfimages", "-list", "-f", "1", "-l", strconv.Itoa(numPages), pdfPath)
+	if err != nil {
+		all := make(map[int]bool, numPages)
+		for p := 1; p <= numPages; p++ {
+			all[p] = true
+		}
+		return all
+	}
+	return picturePagesFromList(string(out), numPages)
+}
+
+// picturePagesFromList parses pdfimages -list output (see pdfPicturePages). The columns are
+//
+//	page num type width height color comp bpc enc interp object ID x-ppi y-ppi size ratio
+//
+// and an inline image has "[inline]" in place of "object ID" (it is never shared between pages).
+func picturePagesFromList(list string, numPages int) map[int]bool {
+	type img struct {
+		page int
+		obj  string
+	}
+	var imgs []img
+	pagesOf := map[string]map[int]bool{}
+	for _, line := range strings.Split(list, "\n") {
+		f := strings.Fields(line)
+		if len(f) < 13 || f[2] != "image" {
+			continue
+		}
+		page, err1 := strconv.Atoi(f[0])
+		w, err2 := strconv.Atoi(f[3])
+		h, err3 := strconv.Atoi(f[4])
+		if err1 != nil || err2 != nil || err3 != nil || w < 64 || h < 64 {
+			continue
+		}
+		obj := f[10] + " " + f[11]
+		if f[10] == "[inline]" {
+			obj = "inline " + f[0] + " " + f[1]
+		}
+		imgs = append(imgs, img{page, obj})
+		if pagesOf[obj] == nil {
+			pagesOf[obj] = map[int]bool{}
+		}
+		pagesOf[obj][page] = true
+	}
+	out := map[int]bool{}
+	for _, im := range imgs {
+		if numPages > 4 && len(pagesOf[im.obj])*2 > numPages {
+			continue // repeated on most pages: furniture
+		}
+		out[im.page] = true
+	}
+	return out
+}
+
+// looksTabular reports whether a page's pdftotext text (reading order: a table comes out one cell per line) is
+// likely to hold a table: at least 10 short lines (up to 3 words) that carry a digit, a third of its lines or more.
+func looksTabular(text string) bool {
+	nonEmpty, cells := 0, 0
+	for _, ln := range strings.Split(text, "\n") {
+		ln = strings.TrimSpace(ln)
+		if ln == "" {
+			continue
+		}
+		nonEmpty++
+		if len(strings.Fields(ln)) <= 3 && strings.IndexFunc(ln, unicode.IsDigit) >= 0 {
+			cells++
+		}
+	}
+	return cells >= 10 && cells*3 >= nonEmpty
 }
 
 // readDigitalPage returns the Markdown of a page that has a text layer. The

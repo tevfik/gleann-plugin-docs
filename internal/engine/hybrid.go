@@ -53,6 +53,8 @@ type regionReader interface {
 //	GLEANN_DOCLING_DPI               rasterisation DPI for PDF pages (default 150)
 //	GLEANN_DOCLING_ONNX_DEEP=1       send tables to the VLM (needs GLEANN_DOCLING_VLM=1)
 //	GLEANN_DOCLING_FIGURE_TEXT=0     do not read the text inside pictures on digital PDF pages (default: read it)
+//	GLEANN_DOCLING_LAYOUT_ALL_PAGES=1  run the layout on every digital PDF page (default: only on pages with a
+//	                                 picture or table-like text)
 //	GLEANN_DOCPARSER_OFFLINE=1       never download missing models
 //	GLEANN_DOCLING_ONNX_ENGINE=indra use Datalab's Indra OCR models instead of layout + PP-OCR
 //	GLEANN_INDRA_MODELS              Indra model directory (default ~/.gleann/models/indra)
@@ -72,6 +74,9 @@ const (
 
 	defaultHybridDPI = 150
 )
+
+// envLayoutAll restores the layout run on every digital PDF page (see convertPDF).
+const envLayoutAll = "GLEANN_DOCLING_LAYOUT_ALL_PAGES"
 
 // onnxEnabled reports an explicit request for the parser; onnxDisabled an
 // explicit refusal. With neither it starts only if already installed.
