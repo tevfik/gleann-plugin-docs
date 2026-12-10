@@ -5,6 +5,7 @@ import (
 	"encoding/xml"
 	"fmt"
 	"io"
+	"path"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -21,13 +22,15 @@ func extractDocx(ob *outBudget, filePath string) (string, error) {
 	}
 	defer r.Close()
 
-	var docFile, stylesFile *zip.File
+	var docFile, stylesFile, relsFile *zip.File
 	for _, f := range r.File {
 		switch f.Name {
 		case "word/document.xml":
 			docFile = f
 		case "word/styles.xml":
 			stylesFile = f
+		case "word/_rels/document.xml.rels":
+			relsFile = f
 		}
 	}
 	if docFile == nil {
@@ -49,7 +52,19 @@ func extractDocx(ob *outBudget, filePath string) (string, error) {
 	}
 	defer rc.Close()
 
-	return parseDocumentXMLWithStyles(ob, rc, styles)
+	return parseDocumentXML(ob, rc, styles, mediaNames(readRels(budget, relsFile), "word/document.xml", "word/media"))
+}
+
+// mediaNames maps relationship ids to the base names of the pictures they point
+// to under mediaDir ("rId5" -> "image1.png").
+func mediaNames(rels map[string]string, part, mediaDir string) map[string]string {
+	out := map[string]string{}
+	for id, target := range rels {
+		if p := resolvePart(part, target); path.Dir(p) == mediaDir {
+			out[id] = path.Base(p)
+		}
+	}
+	return out
 }
 
 var (
@@ -121,6 +136,7 @@ type docxPara struct {
 	heading int
 	list    bool
 	listLvl int
+	pics    []string // pictures anchored in the paragraph (base names under word/media)
 }
 
 type docxTable struct {
@@ -130,9 +146,17 @@ type docxTable struct {
 	depth   int
 	inCell  bool
 	maxCols int
+	pics    []string // pictures inside the table, placed after it
 }
 
 func parseDocumentXMLWithStyles(ob *outBudget, r io.Reader, styles map[string]int) (string, error) {
+	return parseDocumentXML(ob, r, styles, nil)
+}
+
+// parseDocumentXML converts word/document.xml to Markdown. Pictures whose
+// relationship id is in pics leave an image marker where they stand, so the
+// text read from them can be put back at that place (placeImageTexts).
+func parseDocumentXML(ob *outBudget, r io.Reader, styles map[string]int, pics map[string]string) (string, error) {
 	decoder := xml.NewDecoder(r)
 
 	sb := newMDBuilderOn(ob)
@@ -149,13 +173,23 @@ func parseDocumentXMLWithStyles(ob *outBudget, r io.Reader, styles map[string]in
 		prevWasList = false
 	}
 
+	emitPics := func(names []string) {
+		for _, n := range names {
+			writeBlock(imageMarker(n))
+		}
+	}
+
 	emitPara := func(p *docxPara) {
 		text := strings.TrimSpace(p.text.String())
-		if text == "" {
+		if tbl != nil && tbl.inCell {
+			if text != "" {
+				tbl.cell = append(tbl.cell, text)
+			}
+			tbl.pics = append(tbl.pics, p.pics...)
 			return
 		}
-		if tbl != nil && tbl.inCell {
-			tbl.cell = append(tbl.cell, text)
+		defer emitPics(p.pics)
+		if text == "" {
 			return
 		}
 		switch {
@@ -175,6 +209,7 @@ func parseDocumentXMLWithStyles(ob *outBudget, r io.Reader, styles map[string]in
 	}
 
 	flushTable := func(t *docxTable) error {
+		defer emitPics(t.pics)
 		if len(t.rows) == 0 {
 			return nil
 		}
@@ -264,6 +299,18 @@ func parseDocumentXMLWithStyles(ob *outBudget, r io.Reader, styles map[string]in
 				}
 			case "t":
 				inT = true
+			case "blip", "imagedata":
+				// a:blip r:embed (DrawingML) or v:imagedata r:id (VML)
+				if p := cur(); p != nil {
+					for _, a := range elem.Attr {
+						if a.Name.Local != "embed" && a.Name.Local != "id" {
+							continue
+						}
+						if n, ok := pics[a.Value]; ok {
+							p.pics = append(p.pics, n)
+						}
+					}
+				}
 			case "tab", "br", "cr":
 				if p := cur(); p != nil {
 					p.text.WriteString(" ")

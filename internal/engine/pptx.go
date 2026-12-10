@@ -63,7 +63,8 @@ func extractPPTX(ob *outBudget, filePath string) (string, int, error) {
 		}
 
 		body = strings.TrimSpace(body)
-		if title == "" && body == "" && notes == "" {
+		pics := slidePictures(budget, files, sp)
+		if title == "" && body == "" && notes == "" && len(pics) == 0 {
 			continue
 		}
 
@@ -75,6 +76,9 @@ func extractPPTX(ob *outBudget, filePath string) (string, int, error) {
 		if body != "" {
 			sb.WriteString(body + "\n\n")
 		}
+		for _, n := range pics {
+			sb.WriteString(imageMarker(n) + "\n\n")
+		}
 		if notes != "" {
 			sb.WriteString("> Notes: " + strings.ReplaceAll(notes, "\n\n", "\n> ") + "\n\n")
 		}
@@ -84,6 +88,42 @@ func extractPPTX(ob *outBudget, filePath string) (string, int, error) {
 	}
 
 	return strings.TrimSpace(sb.String()), len(slidePaths), nil
+}
+
+// slidePictures returns the base names (under ppt/media) of the pictures on a
+// slide, in the order the slide draws them, each once.
+func slidePictures(budget *zipBudget, files map[string]*zip.File, slidePath string) []string {
+	f := files[slidePath]
+	if f == nil {
+		return nil
+	}
+	names := mediaNames(readRels(budget, files[path.Join(path.Dir(slidePath), "_rels", path.Base(slidePath)+".rels")]), slidePath, "ppt/media")
+	if len(names) == 0 {
+		return nil
+	}
+	rc, err := f.Open()
+	if err != nil {
+		return nil
+	}
+	defer rc.Close()
+	var out []string
+	seen := map[string]bool{}
+	dec := xml.NewDecoder(rc)
+	for {
+		tok, err := dec.Token()
+		if err != nil {
+			break
+		}
+		if se, ok := tok.(xml.StartElement); ok && se.Name.Local == "blip" {
+			for _, a := range se.Attr {
+				if n, ok := names[a.Value]; ok && a.Name.Local == "embed" && !seen[n] {
+					seen[n] = true
+					out = append(out, n)
+				}
+			}
+		}
+	}
+	return out
 }
 
 func parseSlideNumber(name string) int {

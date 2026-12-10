@@ -33,7 +33,9 @@ var budgetExemptions = map[string]string{
 	"xlsx.go:readSharedStrings:strings.Builder":        "one shared string, bounded by the member read through the zip budget; cells that use it are charged per use",
 	"xlsx.go:parseWorksheet:strings.Builder":           "text of one cell, bounded by the member read through the zip budget; cells are charged per use",
 	"docx.go:docxPara:strings.Builder":                 "text of one paragraph, copied 1:1 from XML already charged to the zip budget",
-	"docx.go:parseDocumentXMLWithStyles:strings.Join":  "joins the paragraphs of one cell, 1:1 input text; the table is charged by writeTable",
+	"docx.go:parseDocumentXML:strings.Join":            "joins the paragraphs of one cell, 1:1 input text; the table is charged by writeTable",
+	"images.go:pictureTextBlock:strings.Join":          "quotes one picture's text, which appendEmbeddedImageText charged (chargeText)",
+	"images.go:placeImageTexts:strings.Builder":        "the document with its picture texts in place: md was charged, each picture text is charged before it is placed",
 }
 
 // repeatExemptions lists strings.Repeat / bytes.Repeat calls whose count is not
@@ -41,7 +43,7 @@ var budgetExemptions = map[string]string{
 // each entry says what bounds it.
 var repeatExemptions = map[string]string{
 	"html.go:walk:strings.Repeat":                        "heading level is the digit of an h1..h6 tag (1..6); list indent uses clampListLevel",
-	"docx.go:parseDocumentXMLWithStyles:strings.Repeat":  "heading is clamped to 1..6 by clampHeadingLevel (style id, style name and outline level) and listLvl by clampListLevel",
+	"docx.go:parseDocumentXML:strings.Repeat":            "heading is clamped to 1..6 by clampHeadingLevel (style id, style name and outline level) and listLvl by clampListLevel",
 	"pptx.go:extractSlideContent:strings.Repeat":         "level is clamped by clampListLevel when read",
 	"headings.go:promoteNumberedHeadings:strings.Repeat": "depth is capped at 5 just before the call",
 }

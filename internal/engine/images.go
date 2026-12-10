@@ -13,6 +13,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 
@@ -139,19 +140,69 @@ func readEmbeddedImage(budget *zipBudget, f *zip.File, zipPath string) (image.Im
 	return img, true, nil
 }
 
+// imageMarkerRe matches the marker the DOCX/PPTX extractors leave where a
+// picture stands, with the block break written before it.
+var imageMarkerRe = regexp.MustCompile(`(?:\n\n)?<!-- gleann-image: (\S+) -->`)
+
+// imageMarker is the placeholder for picture name (a base name under the media
+// folder) in extracted Office Markdown.
+func imageMarker(name string) string { return "<!-- gleann-image: " + name + " -->" }
+
+// pictureTextBlock formats the text read from a picture as a quote block, the
+// same "Picture text" form digital PDF pages use: one line per OCR line, empty
+// lines and heading marks dropped (a heading inside a picture must not start a
+// new section away from its caption).
+func pictureTextBlock(text string) string {
+	var lines []string
+	for _, l := range strings.Split(text, "\n") {
+		if l = strings.TrimSpace(strings.TrimLeft(strings.TrimSpace(l), "#")); l != "" {
+			lines = append(lines, l)
+		}
+	}
+	return "> Picture text: " + strings.Join(lines, "\n> ")
+}
+
+// placeImageTexts puts each picture's text where its marker stands (first
+// marker only) and removes the other markers. Pictures with text but no marker
+// (headers, footers, other extractors) are appended at the end as before.
+func placeImageTexts(md string, texts map[string]string, order []string) string {
+	placed := map[string]bool{}
+	md = imageMarkerRe.ReplaceAllStringFunc(md, func(m string) string {
+		name := imageMarkerRe.FindStringSubmatch(m)[1]
+		t, ok := texts[name]
+		if !ok || placed[name] {
+			return ""
+		}
+		placed[name] = true
+		return "\n\n" + pictureTextBlock(t)
+	})
+	md = strings.TrimLeft(md, "\n")
+	var b strings.Builder
+	b.WriteString(md)
+	for _, name := range order {
+		if !placed[name] {
+			fmt.Fprintf(&b, "\n\n## Embedded image: %s\n\n%s\n", name, texts[name])
+		}
+	}
+	return b.String()
+}
+
 // appendEmbeddedImageText reads the pictures inside an Office file with the
-// page reader (ONNX OCR or the VLM) and appends their text as extra sections.
-// Without a reader, or when nothing is found, md is returned unchanged.
+// page reader (ONNX OCR or the VLM) and puts their text where each picture
+// stands in md (see placeImageTexts); a picture without a marker gets an
+// extra section. Without a reader, or when nothing is found, md is returned
+// without its image markers. md is already charged to the conversion budget;
+// the text read from the pictures draws on the same one. When the remote
+// inference server is down the error is returned: no partial document.
 func (e *EIFDoclingEngine) appendEmbeddedImageText(ctx context.Context, md, zipPath, mediaDir string) (string, error) {
 	if !e.canReadScanned() {
-		return md, nil
+		return placeImageTexts(md, nil, nil), nil
 	}
-	// md is already charged to the conversion budget; the text read from the
-	// pictures draws on the same one.
 	_, ob := budgetFrom(ctx)
-	b := newMDBuilderOn(ob)
-	n := 0
+	texts := map[string]string{}
+	var order []string
 	var stageErr error // a picture could not be read: no partial document
+	var budgetErr error
 	err := forEachEmbeddedImage(zipPath, mediaDir, func(im embeddedImage) bool {
 		if ctx.Err() != nil {
 			return false
@@ -175,21 +226,24 @@ func (e *EIFDoclingEngine) appendEmbeddedImageText(ctx context.Context, md, zipP
 		if err != nil || text == "" {
 			return true
 		}
-		n++
-		fmt.Fprintf(b, "\n\n## Embedded image: %s\n\n%s\n", im.Name, text)
+		if budgetErr = chargeText(ob, text); budgetErr != nil {
+			return false
+		}
+		texts[im.Name] = text
+		order = append(order, im.Name)
 		return true
 	})
 	if stageErr != nil {
 		return "", stageErr
 	}
+	if budgetErr != nil {
+		return "", budgetErr
+	}
 	if err != nil {
 		log.Printf("[docling-eif] %s: embedded images: %v", filepath.Base(zipPath), err)
 	}
-	if n > 0 {
-		log.Printf("[docling-eif] %s: read text from %d embedded image(s)", filepath.Base(zipPath), n)
+	if len(order) > 0 {
+		log.Printf("[docling-eif] %s: read text from %d embedded image(s)", filepath.Base(zipPath), len(order))
 	}
-	if err := b.Err(); err != nil {
-		return "", err
-	}
-	return md + b.String(), nil
+	return placeImageTexts(md, texts, order), nil
 }

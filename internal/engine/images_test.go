@@ -126,3 +126,62 @@ func TestEmbeddedImageTextIsRead(t *testing.T) {
 		t.Errorf("embedded image text missing:\n%s", md[max(0, len(md)-600):])
 	}
 }
+
+func TestPlaceImageTexts(t *testing.T) {
+	md := "Intro\n\nChart: parcels per month.\n\n" + imageMarker("image1.png") + "\n\nMiddle\n\n" +
+		imageMarker("image2.png") + "\n\n" + imageMarker("image1.png") + "\n\nEnd"
+	got := placeImageTexts(md, map[string]string{"image1.png": "## Parcels\n\n Jan 12", "image3.png": "Header logo"},
+		[]string{"image1.png", "image3.png"})
+	want := "Intro\n\nChart: parcels per month.\n\n> Picture text: Parcels\n> Jan 12\n\nMiddle\n\nEnd" +
+		"\n\n## Embedded image: image3.png\n\nHeader logo\n"
+	if got != want {
+		t.Errorf("got\n%q\nwant\n%q", got, want)
+	}
+	if got := placeImageTexts(imageMarker("a.png")+"\n\nText", nil, nil); got != "Text" {
+		t.Errorf("markers without text must go: %q", got)
+	}
+}
+
+// A DOCX picture leaves its marker where it stands: after its caption, and after a table that holds one.
+func TestExtractDocxMarksPictures(t *testing.T) {
+	const ns = `xmlns:w="w" xmlns:a="a" xmlns:r="r" xmlns:v="v"`
+	doc := `<w:document ` + ns + `><w:body>` +
+		`<w:p><w:r><w:t>Chart: parcels per month.</w:t></w:r></w:p>` +
+		`<w:p><w:r><w:drawing><a:graphic><a:blip r:embed="rId5"/></a:graphic></w:drawing></w:r></w:p>` +
+		`<w:p><w:r><w:t>Between.</w:t></w:r></w:p>` +
+		`<w:tbl><w:tr><w:tc><w:p><w:r><w:t>Cell</w:t></w:r><w:r><w:pict><v:imagedata r:id="rId6"/></w:pict></w:r></w:p></w:tc></w:tr></w:tbl>` +
+		`<w:p><w:r><w:t>After.</w:t></w:r><w:r><w:drawing><a:blip r:embed="rId9"/></w:drawing></w:r></w:p>` +
+		`</w:body></w:document>`
+	rels := `<Relationships><Relationship Id="rId5" Target="media/image1.png"/>` +
+		`<Relationship Id="rId6" Target="media/image2.jpeg"/><Relationship Id="rId7" Target="styles.xml"/></Relationships>`
+	p := writeZip(t, "x.docx", map[string]string{"word/document.xml": doc, "word/_rels/document.xml.rels": rels})
+	got, err := ExtractDocx(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "Chart: parcels per month.\n\n" + imageMarker("image1.png") + "\n\nBetween.\n\n| Cell |\n| --- |\n\n" +
+		imageMarker("image2.jpeg") + "\n\nAfter."
+	if got != want {
+		t.Errorf("got\n%q\nwant\n%q", got, want)
+	}
+}
+
+// A PPTX slide's pictures leave their markers under the slide's text.
+func TestExtractPPTXMarksPictures(t *testing.T) {
+	slide := `<p:sld xmlns:p="p" xmlns:a="a" xmlns:r="r"><p:cSld><p:spTree>` +
+		`<p:sp><p:txBody><a:p><a:r><a:t>Fleet by type</a:t></a:r></a:p></p:txBody></p:sp>` +
+		`<p:pic><p:blipFill><a:blip r:embed="rId2"/></p:blipFill></p:pic>` +
+		`<p:pic><p:blipFill><a:blip r:embed="rId2"/></p:blipFill></p:pic>` +
+		`</p:spTree></p:cSld></p:sld>`
+	rels := `<Relationships><Relationship Id="rId1" Target="../slideLayouts/slideLayout1.xml"/>` +
+		`<Relationship Id="rId2" Target="../media/image3.png"/></Relationships>`
+	p := writeZip(t, "x.pptx", map[string]string{"ppt/slides/slide1.xml": slide, "ppt/slides/_rels/slide1.xml.rels": rels})
+	got, _, err := ExtractPPTX(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(got, "Fleet by type") || strings.Count(got, imageMarker("image3.png")) != 1 ||
+		strings.Index(got, "Fleet by type") > strings.Index(got, imageMarker("image3.png")) {
+		t.Errorf("got %q", got)
+	}
+}
