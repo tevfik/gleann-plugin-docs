@@ -163,7 +163,7 @@ func TestTesseractMissingBinaryOnScannedPDF(t *testing.T) {
 		}
 	}
 	script("pdftotext", "echo 'Permission Error: Copying of text from this document is not allowed.' >&2; exit 3")
-	script("pdftoppm", `for last; do :; done; cp "`+img+`" "${last}-1.png"`)
+	script("pdftoppm", `for last; do :; done; cp "`+img+`" "${last}-1.tif"`)
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	eng := useTesseract(t, "")
 	eng.hybrid = tesseract.New(tesseract.Options{LookPath: func(string) (string, error) { return "", os.ErrNotExist }})
@@ -213,7 +213,7 @@ func TestScannedPDFWithNoTextIsNotUnavailable(t *testing.T) {
 		}
 	}
 	script("pdftotext", "echo 'Permission Error: Copying of text from this document is not allowed.' >&2; exit 3")
-	script("pdftoppm", `for last; do :; done; cp "`+img+`" "${last}-1.png"`)
+	script("pdftoppm", `for last; do :; done; cp "`+img+`" "${last}-1.tif"`)
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	pdf := filepath.Join(t.TempDir(), "b.pdf")
 	os.WriteFile(pdf, []byte("%PDF-1.4\n"), 0o600)

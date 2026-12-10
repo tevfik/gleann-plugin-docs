@@ -184,7 +184,7 @@ func TestPPOCRServerGoingDownMidDocument(t *testing.T) {
 		}
 	}
 	script("pdftotext", `printf ' \f \f \f'`) // three scanned pages
-	script("pdftoppm", `for last; do :; done; cp "`+fixtureAbs(t)+`" "${last}-1.png"`)
+	script("pdftoppm", `for last; do :; done; cp "`+fixtureAbs(t)+`" "${last}-1.tif"`)
 	t.Setenv("PATH", tools+string(os.PathListSeparator)+os.Getenv("PATH"))
 	pdf := filepath.Join(t.TempDir(), "scans.pdf")
 	if err := os.WriteFile(pdf, []byte("%PDF-1.4\n"), 0o600); err != nil {
@@ -234,7 +234,7 @@ func scannedPDF(t *testing.T, n int) string {
 	tools := t.TempDir()
 	for name, body := range map[string]string{
 		"pdftotext": `printf '` + strings.Repeat(" \\f", n) + `'`,
-		"pdftoppm":  `for last; do :; done; cp "` + fixtureAbs(t) + `" "${last}-1.png"`,
+		"pdftoppm":  `for last; do :; done; cp "` + fixtureAbs(t) + `" "${last}-1.tif"`,
 	} {
 		if err := os.WriteFile(filepath.Join(tools, name), []byte("#!/bin/sh\n"+body+"\n"), 0o755); err != nil {
 			t.Fatal(err)

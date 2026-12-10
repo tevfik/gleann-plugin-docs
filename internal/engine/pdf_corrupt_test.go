@@ -141,7 +141,7 @@ func TestRestrictedPDFFallsBackToOCR(t *testing.T) {
 		}
 	}
 	script("pdftotext", "echo 'Permission Error: Copying of text from this document is not allowed.' >&2; exit 3")
-	script("pdftoppm", `for last; do :; done; cp "`+png+`" "${last}-1.png"`)
+	script("pdftoppm", `for last; do :; done; cp "`+png+`" "${last}-1.tif"`)
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	t.Setenv("GLEANN_DOCLING_VLM", "0")
 	t.Setenv("GLEANN_DOCLING_FORCE_VLM", "")

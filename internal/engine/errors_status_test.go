@@ -208,8 +208,8 @@ func TestRenderWriteFailureIsInternal(t *testing.T) {
 		{"no space, exit 1", `echo "Error: No space left on device" >&2; exit 1`, ErrInternal, ErrCorruptInput},
 		{"exit 2: the output cannot be opened", `exit 2`, ErrInternal, ErrCorruptInput},
 		{"exit 99: other", `exit 99`, ErrInternal, ErrCorruptInput},
-		{"empty image, exit 0", `for last; do :; done; : > "${last}-1.png"`, ErrInternal, ErrCorruptInput},
-		{"cut image, exit 0", `for last; do :; done; printf '\211PNG\r\n' > "${last}-1.png"`, ErrInternal, ErrCorruptInput},
+		{"empty image, exit 0", `for last; do :; done; : > "${last}-1.tif"`, ErrInternal, ErrCorruptInput},
+		{"cut image, exit 0", `for last; do :; done; printf '\211PNG\r\n' > "${last}-1.tif"`, ErrInternal, ErrCorruptInput},
 		{"the PDF cannot be opened, exit 1", `echo "Syntax Error: Couldn't read xref table" >&2; exit 1`, ErrCorruptInput, ErrInternal},
 		{"permissions, exit 3", `echo "Error: Incorrect password" >&2; exit 3`, ErrCorruptInput, ErrInternal},
 	}

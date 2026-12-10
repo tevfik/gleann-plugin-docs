@@ -149,7 +149,7 @@ func TestRemoteOutageIsFatalForScannedPagesAndNeverPartial(t *testing.T) {
 		}
 	}
 	script("pdftotext", `printf 'A digital page with a real text layer, long enough.\f \f'`)
-	script("pdftoppm", `for last; do :; done; cp "`+img+`" "${last}-1.png"`)
+	script("pdftoppm", `for last; do :; done; cp "`+img+`" "${last}-1.tif"`)
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	pdf := filepath.Join(t.TempDir(), "mixed.pdf")
 	if err := os.WriteFile(pdf, []byte("%PDF-1.4\n"), 0o600); err != nil {
@@ -196,7 +196,7 @@ func TestModelRemovedMidDocumentIsAnOutageAndRecovers(t *testing.T) {
 		}
 	}
 	script("pdftotext", `printf ' \f \f \f'`) // three scanned pages
-	script("pdftoppm", `for last; do :; done; cp "`+img+`" "${last}-1.png"`)
+	script("pdftoppm", `for last; do :; done; cp "`+img+`" "${last}-1.tif"`)
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	pdf := filepath.Join(t.TempDir(), "scans.pdf")
 	if err := os.WriteFile(pdf, []byte("%PDF-1.4\n"), 0o600); err != nil {

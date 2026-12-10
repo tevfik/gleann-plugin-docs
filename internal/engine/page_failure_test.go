@@ -35,7 +35,7 @@ func layeredPDF(t *testing.T, layers ...string) string {
 	tools := t.TempDir()
 	for name, body := range map[string]string{
 		"pdftotext": `printf '` + text.String() + `'`,
-		"pdftoppm":  `for last; do :; done; cp "` + fixtureAbs(t) + `" "${last}-1.png"`,
+		"pdftoppm":  `for last; do :; done; cp "` + fixtureAbs(t) + `" "${last}-1.tif"`,
 	} {
 		if err := os.WriteFile(filepath.Join(tools, name), []byte("#!/bin/sh\n"+body+"\n"), 0o755); err != nil {
 			t.Fatal(err)
