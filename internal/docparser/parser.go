@@ -210,12 +210,14 @@ func (p *Parser) ParsePageBlocks(ctx context.Context, img image.Image) ([]Parsed
 	wg.Add(2)
 	go func() {
 		defer wg.Done()
+		defer RecoverInto(&layoutErr)
 		t0 := time.Now()
 		boxes, layoutErr = p.layout.Detect(ctx, img)
 		t.Layout = time.Since(t0)
 	}()
 	go func() {
 		defer wg.Done()
+		defer RecoverInto(&lineErr)
 		t0 := time.Now()
 		pageLines, lineErr = p.ocr.DetectLines(ctx, img)
 		t.Det = time.Since(t0)
@@ -318,6 +320,7 @@ func (p *Parser) ParsePageBlocks(ctx context.Context, img image.Image) ([]Parsed
 		go func(i int, it *workItem) {
 			defer wg.Done()
 			defer func() { <-sem }()
+			defer RecoverInto(&retryErrs[i])
 			it.lines, retryErrs[i] = p.ocr.ReadBlock(ctx, cropImage(img, it.box.Rect), 1, &retryTimes[i])
 			it.read = true
 		}(i, it)

@@ -475,19 +475,28 @@ func (m *Model) recognizeLines(lines []Line, crops [][]float32, widths, single [
 				if ctx.Err() != nil {
 					continue
 				}
-				lg, steps, nc, keep, err := read(ctx, crops[j], height, widths[j])
-				if err != nil {
-					fail(err)
-					continue
-				}
-				n := min(steps, recSteps(widths[j]))
-				kept, at, c := ctcDecode(lg[:n*nc], nc)
-				if keep != nil {
-					for i, id := range kept {
-						kept[i] = int64(keep[id])
+				func() {
+					// A panic fails this page, not the plugin (a goroutine's panic would end the process with
+					// every conversion in flight); the worker keeps draining jobs so the sender never blocks.
+					defer func() {
+						if r := recover(); r != nil {
+							fail(fmt.Errorf("indra: line %d: internal error (panic): %v", j, r))
+						}
+					}()
+					lg, steps, nc, keep, err := read(ctx, crops[j], height, widths[j])
+					if err != nil {
+						fail(err)
+						return
 					}
-				}
-				m.fillLine(&lines[j], lines[j].Box, single[j], kept, at, c, float64(widths[j])/float64(n))
+					n := min(steps, recSteps(widths[j]))
+					kept, at, c := ctcDecode(lg[:n*nc], nc)
+					if keep != nil {
+						for i, id := range kept {
+							kept[i] = int64(keep[id])
+						}
+					}
+					m.fillLine(&lines[j], lines[j].Box, single[j], kept, at, c, float64(widths[j])/float64(n))
+				}()
 			}
 		}()
 	}

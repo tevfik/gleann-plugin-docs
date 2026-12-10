@@ -1,0 +1,82 @@
+package httpserver
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"mime/multipart"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"strings"
+	"sync/atomic"
+	"testing"
+)
+
+// readerEngine panics on files whose content holds "bad" and counts the conversions running at once.
+type readerEngine struct {
+	running, peak atomic.Int64
+	hold          chan struct{} // when set, each conversion waits for it
+}
+
+func (e *readerEngine) Convert(ctx context.Context, filePath string) (string, int, error) {
+	n := e.running.Add(1)
+	defer e.running.Add(-1)
+	for {
+		p := e.peak.Load()
+		if n <= p || e.peak.CompareAndSwap(p, n) {
+			break
+		}
+	}
+	if b, _ := os.ReadFile(filePath); strings.Contains(string(b), "bad") {
+		var m map[string]int
+		m["x"] = 1 // a nil map write: a panic, as a bug in a parser would be
+	}
+	if e.hold != nil {
+		select {
+		case <-e.hold:
+		case <-ctx.Done():
+			return "", 0, ctx.Err()
+		}
+	}
+	return "# Title\n\nText of " + filePath, 1, nil
+}
+func (e *readerEngine) IsAvailable() bool   { return true }
+func (e *readerEngine) BackendName() string { return "reader-test" }
+func (e *readerEngine) Close() error        { return nil }
+
+func upload(t *testing.T, h http.Handler, name string) *httptest.ResponseRecorder {
+	t.Helper()
+	var buf bytes.Buffer
+	mw := multipart.NewWriter(&buf)
+	fw, _ := mw.CreateFormFile("file", name)
+	_, _ = fw.Write([]byte("contents of " + name))
+	_ = mw.Close()
+	req := httptest.NewRequest("POST", "http://127.0.0.1/convert", &buf)
+	req.Header.Set("Content-Type", mw.FormDataContentType())
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, req)
+	return w
+}
+
+// A file that makes the engine panic fails alone; the reader keeps converting the next files, and /health counts
+// both.
+func TestReaderSurvivesPanickingFile(t *testing.T) {
+	eng := &readerEngine{}
+	s := New(eng, 0)
+	h := s.Handler()
+	if w := upload(t, h, "bad.txt"); w.Code != http.StatusInternalServerError || !strings.Contains(w.Body.String(), "panic") {
+		t.Fatalf("bad file: %d %s", w.Code, w.Body.String())
+	}
+	if w := upload(t, h, "good.txt"); w.Code != http.StatusOK {
+		t.Fatalf("next file after the panic: %d %s", w.Code, w.Body.String())
+	}
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, httptest.NewRequest("GET", "http://127.0.0.1/health", nil))
+	var health map[string]any
+	_ = json.Unmarshal(w.Body.Bytes(), &health)
+	if health["failed"] != float64(1) || health["served"] != float64(1) || health["busy"] != float64(0) ||
+		health["pid"] != float64(os.Getpid()) {
+		t.Fatalf("health counters: %v", health)
+	}
+}

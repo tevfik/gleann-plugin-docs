@@ -522,6 +522,12 @@ func (o *OCR) recognizeAligned(ctx context.Context, img image.Image, rects []ima
 		go func(bi int, batch []int) {
 			defer wg.Done()
 			defer func() { <-sem }()
+			defer func() { // a panic fails this page, not the plugin
+				if r := recover(); r != nil {
+					perr := panicError(r)
+					failOnce.Do(func() { firstErr = perr; cancel() })
+				}
+			}()
 			if ctx.Err() != nil {
 				return
 			}

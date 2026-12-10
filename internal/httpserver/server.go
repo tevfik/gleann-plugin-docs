@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"sync"
@@ -89,6 +90,10 @@ type Server struct {
 
 	drainCh   chan struct{} // closed when shutdown starts: waiters are refused, no new conversion starts
 	drainOnce sync.Once
+
+	// served / failed count the conversions since the start, for /health (the plugin may run as a service that
+	// reads every upload, so a panic or a run of failures should be visible without its log).
+	served, failed atomic.Int64
 }
 
 // drainGrace is how long Shutdown waits, after cancelling the request
@@ -452,6 +457,10 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	body["pid"] = os.Getpid()
+	body["busy"] = s.inflight.Load()
+	body["served"] = s.served.Load()
+	body["failed"] = s.failed.Load()
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(body)
 }
@@ -513,8 +522,9 @@ func (s *Server) handleConvert(w http.ResponseWriter, r *http.Request) {
 	defer ln.release()
 
 	start := time.Now()
-	markdown, pageCount, err := s.eng.Convert(r.Context(), tmpPath)
+	markdown, pageCount, err := s.convert(r.Context(), tmpPath)
 	if err != nil {
+		s.failed.Add(1)
 		if !errors.Is(err, context.Canceled) {
 			ln.recordDuration(time.Since(start))
 		}
@@ -528,12 +538,26 @@ func (s *Server) handleConvert(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	s.served.Add(1)
+
 	docFormat := strings.TrimPrefix(ext, ".")
 	parsed := parser.ParseDocument(markdown, filename, docFormat, pageCount)
 	parsed.Backend = s.eng.BackendName()
 
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(parsed)
+}
+
+// convert runs the engine on one file; a panic becomes this request's error (500, "internal error (panic)")
+// instead of a dropped connection, and is logged with its stack.
+func (s *Server) convert(ctx context.Context, path string) (md string, pages int, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			log.Printf("[%s] %s: internal error (panic): %v\n%s", PluginName, filepath.Base(path), r, debug.Stack())
+			md, pages, err = "", 0, fmt.Errorf("internal error (panic): %v", r)
+		}
+	}()
+	return s.eng.Convert(ctx, path)
 }
 
 func isExtensionSupported(ext string) bool {
