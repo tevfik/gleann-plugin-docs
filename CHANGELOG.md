@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+## [1.8.1] — 2026-12-10
+
+### Changed
+- PDF page rendering (`renderPDFPagesDPI`): render temporary page images with `pdftoppm -tiff` instead of `-png` (avoids zlib compression overhead on CPU; ~14× faster on Cortex-A65 with identical OCR output).
+- `indra` grayscale conversion and deskew warp: added byte-identical fast paths for `*image.RGBA` and opaque `*image.NRGBA`, direct interior neighbour reads, and parallel row processing (~34× faster `FromImage` on x86, ~2.5× faster gray+deskew on Cortex-A65).
+
 ## [1.8.0] — 2026-12-05
 
 ### Added
