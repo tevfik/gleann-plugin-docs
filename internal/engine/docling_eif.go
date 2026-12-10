@@ -924,20 +924,31 @@ func picturePagesFromList(list string, numPages int) map[int]bool {
 }
 
 // looksTabular reports whether a page's pdftotext text (reading order: a table comes out one cell per line) is
-// likely to hold a table: at least 10 short lines (up to 3 words) that carry a digit, a third of its lines or more.
+// likely to hold a table: either at least 10 short lines (up to 3 words) that carry a digit making up a third of
+// the page, or a contiguous run of at least 9 short lines (up to 4 words, e.g. a 3x3 text table flattened to one
+// cell per line).
 func looksTabular(text string) bool {
-	nonEmpty, cells := 0, 0
+	nonEmpty, digitCells, shortRun, maxShortRun := 0, 0, 0, 0
 	for _, ln := range strings.Split(text, "\n") {
 		ln = strings.TrimSpace(ln)
 		if ln == "" {
 			continue
 		}
 		nonEmpty++
-		if len(strings.Fields(ln)) <= 3 && strings.IndexFunc(ln, unicode.IsDigit) >= 0 {
-			cells++
+		words := len(strings.Fields(ln))
+		if words <= 3 && strings.IndexFunc(ln, unicode.IsDigit) >= 0 {
+			digitCells++
+		}
+		if words <= 4 {
+			shortRun++
+			if shortRun > maxShortRun {
+				maxShortRun = shortRun
+			}
+		} else {
+			shortRun = 0
 		}
 	}
-	return cells >= 10 && cells*3 >= nonEmpty
+	return (digitCells >= 10 && digitCells*3 >= nonEmpty) || maxShortRun >= 9
 }
 
 // readDigitalPage returns the Markdown of a page that has a text layer. The

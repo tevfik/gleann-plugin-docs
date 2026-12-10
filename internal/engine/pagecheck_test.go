@@ -51,6 +51,12 @@ func TestLooksTabular(t *testing.T) {
 	if !looksTabular(table) {
 		t.Error("macro table not taken for a table")
 	}
+	textTable := "2.2 Metrics Definition\nWe measure section detection rate, hierarchy accuracy, content fidelity, and latency.\n" +
+		"Metric\n\nDescription\n\nTarget\n\nSection Detection\n\nKnown headings found\n\n>= 90%\n\n" +
+		"Hierarchy Accuracy\n\nCorrect parent-child edges\n\n>= 85%\n"
+	if !looksTabular(textTable) {
+		t.Error("text-heavy 3x3 table not taken for a table")
+	}
 }
 
 // An inline image is never shared with another page, and masks and stencils do not count.
