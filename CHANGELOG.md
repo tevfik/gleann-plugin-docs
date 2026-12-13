@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [1.8.3] — 2026-12-13
+
 ### Added
 - **Idle session unloading (`--idle-unload` / `GLEANN_DOCS_IDLE_UNLOAD`, e.g. `10m`):** Releases loaded ONNX page-parser sessions and VLM weights after the configured idle period (and calls `debug.FreeOSMemory()`) to free resident RSS on memory-constrained hosts; sessions reload automatically on demand on the next `/convert` request.
 
