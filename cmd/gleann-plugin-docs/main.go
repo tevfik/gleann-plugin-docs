@@ -31,6 +31,7 @@ func main() {
 	modelFlag := flag.String("model", "", "Path to granite_docling_bitnet_dense.eifm")
 	tokenizerFlag := flag.String("tokenizer", "", "Path to tokenizer.bin")
 	tokenFlag := flag.String("token", "", "Bearer token clients must present (also GLEANN_DOCS_TOKEN; the gleann host sets GLEANN_PLUGIN_TOKEN)")
+	idleUnloadFlag := flag.String("idle-unload", "", "Release OCR/VLM sessions after this idle duration, e.g. 10m (also GLEANN_DOCS_IDLE_UNLOAD; 0 disables)")
 	installFlag := flag.Bool("install", false, "Register plugin into ~/.gleann/plugins.json")
 	versionFlag := flag.Bool("version", false, "Show plugin version and exit")
 
@@ -226,6 +227,22 @@ func main() {
 		srv := httpserver.New(eng, *portFlag)
 		if *tokenFlag != "" {
 			srv.SetToken(*tokenFlag)
+		}
+		if idleRaw := strings.TrimSpace(*idleUnloadFlag); idleRaw == "" {
+			idleRaw = strings.TrimSpace(os.Getenv("GLEANN_DOCS_IDLE_UNLOAD"))
+			if idleRaw != "" {
+				if d, err := time.ParseDuration(idleRaw); err == nil && d > 0 {
+					srv.SetIdleUnload(d)
+					log.Printf("[gleann-plugin-docs] idle session unload enabled: %s", d)
+				} else if err != nil {
+					log.Printf("[gleann-plugin-docs] ignoring invalid GLEANN_DOCS_IDLE_UNLOAD=%q: %v", idleRaw, err)
+				}
+			}
+		} else if d, err := time.ParseDuration(idleRaw); err == nil && d > 0 {
+			srv.SetIdleUnload(d)
+			log.Printf("[gleann-plugin-docs] idle session unload enabled: %s", d)
+		} else if err != nil {
+			log.Fatalf("invalid --idle-unload %q: %v", idleRaw, err)
 		}
 		defer srv.Close()
 		grace := stopGrace(os.Getenv("GLEANN_PLUGIN_STOP_GRACE"))

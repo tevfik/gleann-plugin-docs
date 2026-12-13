@@ -94,6 +94,69 @@ type Server struct {
 	// served / failed count the conversions since the start, for /health (the plugin may run as a service that
 	// reads every upload, so a panic or a run of failures should be visible without its log).
 	served, failed atomic.Int64
+
+	// Idle unload: when idleUnload > 0, release OCR/VLM sessions after that
+	// duration with no conversions running; reload on demand on the next /convert.
+	engMu      sync.RWMutex
+	idleMu     sync.Mutex
+	idleUnload time.Duration
+	idleTimer  *time.Timer
+	unloaded   atomic.Bool
+}
+
+// IdleUnloader is optionally implemented by engines that can release ONNX/VLM
+// sessions after an idle period and reload them on demand.
+type IdleUnloader interface {
+	UnloadIdle() bool
+	EnsureReady()
+}
+
+// SetIdleUnload configures how long the server waits with no conversions in
+// flight before releasing loaded OCR/VLM sessions (0 disables idle unloading).
+func (s *Server) SetIdleUnload(d time.Duration) {
+	s.idleMu.Lock()
+	defer s.idleMu.Unlock()
+	s.idleUnload = d
+	if s.idleTimer != nil {
+		s.idleTimer.Stop()
+		s.idleTimer = nil
+	}
+}
+
+func (s *Server) cancelIdleTimer() {
+	s.idleMu.Lock()
+	if s.idleTimer != nil {
+		s.idleTimer.Stop()
+		s.idleTimer = nil
+	}
+	s.idleMu.Unlock()
+}
+
+func (s *Server) armIdleTimer() {
+	s.idleMu.Lock()
+	defer s.idleMu.Unlock()
+	if s.idleUnload <= 0 {
+		return
+	}
+	if s.idleTimer != nil {
+		s.idleTimer.Stop()
+	}
+	d := s.idleUnload
+	s.idleTimer = time.AfterFunc(d, func() {
+		u, ok := s.eng.(IdleUnloader)
+		if !ok {
+			return
+		}
+		s.engMu.Lock()
+		defer s.engMu.Unlock()
+		if s.inflight.Load() > 0 {
+			return
+		}
+		if u.UnloadIdle() {
+			s.unloaded.Store(true)
+			log.Printf("[%s] idle for %s: unloaded OCR/VLM sessions to release memory", PluginName, d)
+		}
+	})
 }
 
 // drainGrace is how long Shutdown waits, after cancelling the request
@@ -331,6 +394,7 @@ func (s *Server) Shutdown(ctx context.Context) error {
 	s.stopped = true
 	srv := s.httpSrv
 	s.mu.Unlock()
+	s.cancelIdleTimer()
 	s.beginDrain()
 
 	var err error
@@ -399,6 +463,7 @@ func (s *Server) Close() error {
 	s.stopped = true
 	srv := s.httpSrv
 	s.mu.Unlock()
+	s.cancelIdleTimer()
 	s.beginDrain()
 
 	s.cancelBase()
@@ -521,8 +586,23 @@ func (s *Server) handleConvert(w http.ResponseWriter, r *http.Request) {
 	}
 	defer ln.release()
 
+	s.cancelIdleTimer()
+	if u, ok := s.eng.(IdleUnloader); ok && s.unloaded.Load() {
+		s.engMu.Lock()
+		if s.unloaded.Load() {
+			u.EnsureReady()
+			s.unloaded.Store(false)
+		}
+		s.engMu.Unlock()
+	}
+
+	s.engMu.RLock()
 	start := time.Now()
 	markdown, pageCount, err := s.convert(r.Context(), tmpPath)
+	s.engMu.RUnlock()
+	if s.inflight.Load() <= 1 {
+		s.armIdleTimer()
+	}
 	if err != nil {
 		s.failed.Add(1)
 		if !errors.Is(err, context.Canceled) {
@@ -805,6 +885,10 @@ func (s *Server) spoolUpload(w http.ResponseWriter, r *http.Request) (ln *lane, 
 		}
 		filename = part.FileName()
 		ext = strings.ToLower(filepath.Ext(filename))
+		if ext == "" {
+			writeError(w, http.StatusBadRequest, "the file name has no extension")
+			return
+		}
 		if !isExtensionSupported(ext) {
 			writeError(w, http.StatusBadRequest, fmt.Sprintf("Unsupported extension: %s", ext))
 			return

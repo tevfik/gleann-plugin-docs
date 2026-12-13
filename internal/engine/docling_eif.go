@@ -117,6 +117,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"runtime/debug"
 	"sort"
 	"strconv"
 	"strings"
@@ -137,8 +138,9 @@ type EIFDoclingEngine struct {
 	tokenizerPath string
 	loaded        bool
 	mu            sync.Mutex
-	hybrid        pageParser // ONNX page parser (docparser or Indra): table pages of digital PDFs, OCR fallback
-	vlmFailed     bool       // lazy VLM load failed once; do not retry per page
+	hybrid         pageParser // ONNX page parser (docparser or Indra): table pages of digital PDFs, OCR fallback
+	hybridUnloaded bool       // true when UnloadIdle closed hybrid; EnsureReady reloads it on demand
+	vlmFailed      bool       // lazy VLM load failed once; do not retry per page
 
 	tableFailures atomic.Int64 // remote layout failures on digital pages (their text is kept)
 
@@ -251,6 +253,7 @@ func (e *EIFDoclingEngine) BackendName() string {
 func (e *EIFDoclingEngine) Close() error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	e.hybridUnloaded = false
 	if e.loaded {
 		C.eif_llm_free(&e.llm)
 		e.loaded = false
@@ -261,6 +264,47 @@ func (e *EIFDoclingEngine) Close() error {
 		return err
 	}
 	return nil
+}
+
+// UnloadIdle releases loaded VLM weights and ONNX page-parser sessions when
+// the server has been idle, returning freed pages to the OS. The next
+// EnsureReady call reloads the ONNX parser on demand. Returns true if anything
+// was unloaded.
+func (e *EIFDoclingEngine) UnloadIdle() bool {
+	if e == nil {
+		return false
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	unloaded := false
+	if e.loaded {
+		C.eif_llm_free(&e.llm)
+		e.loaded = false
+		unloaded = true
+	}
+	if e.hybrid != nil {
+		_ = e.hybrid.Close()
+		e.hybrid = nil
+		e.hybridUnloaded = true
+		unloaded = true
+	}
+	if unloaded {
+		debug.FreeOSMemory()
+	}
+	return unloaded
+}
+
+// EnsureReady reloads the ONNX page parser if UnloadIdle previously released it.
+func (e *EIFDoclingEngine) EnsureReady() {
+	if e == nil {
+		return
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.hybridUnloaded && e.hybrid == nil {
+		e.hybridUnloaded = false
+		e.initHybrid()
+	}
 }
 
 // Convert processes an input file (PDF, image, or text) to Markdown. Size

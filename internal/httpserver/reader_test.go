@@ -11,12 +11,24 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 // readerEngine panics on files whose content holds "bad" and counts the conversions running at once.
 type readerEngine struct {
-	running, peak atomic.Int64
-	hold          chan struct{} // when set, each conversion waits for it
+	running, peak    atomic.Int64
+	hold             chan struct{} // when set, each conversion waits for it
+	unloads, reloads atomic.Int64
+	empty            bool
+}
+
+func (e *readerEngine) UnloadIdle() bool {
+	e.unloads.Add(1)
+	return true
+}
+
+func (e *readerEngine) EnsureReady() {
+	e.reloads.Add(1)
 }
 
 func (e *readerEngine) Convert(ctx context.Context, filePath string) (string, int, error) {
@@ -38,6 +50,9 @@ func (e *readerEngine) Convert(ctx context.Context, filePath string) (string, in
 		case <-ctx.Done():
 			return "", 0, ctx.Err()
 		}
+	}
+	if e.empty {
+		return "", 0, nil
 	}
 	return "# Title\n\nText of " + filePath, 1, nil
 }
@@ -78,5 +93,58 @@ func TestReaderSurvivesPanickingFile(t *testing.T) {
 	if health["failed"] != float64(1) || health["served"] != float64(1) || health["busy"] != float64(0) ||
 		health["pid"] != float64(os.Getpid()) {
 		t.Fatalf("health counters: %v", health)
+	}
+}
+
+func TestConvertEmptyFileAlwaysIncludesMarkdownKey(t *testing.T) {
+	eng := &readerEngine{empty: true}
+	s := New(eng, 0)
+	h := s.Handler()
+	w := upload(t, h, "empty.txt")
+	if w.Code != http.StatusOK {
+		t.Fatalf("empty.txt: %d %s", w.Code, w.Body.String())
+	}
+	var raw map[string]any
+	if err := json.Unmarshal(w.Body.Bytes(), &raw); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	md, exists := raw["markdown"]
+	if !exists || md != "" {
+		t.Fatalf("expected explicit \"markdown\": \"\" key, got %v", raw)
+	}
+}
+
+func TestConvertNoExtensionGivesClearError(t *testing.T) {
+	eng := &readerEngine{}
+	s := New(eng, 0)
+	h := s.Handler()
+	w := upload(t, h, "passwd")
+	if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "no extension") {
+		t.Fatalf("extensionless upload: %d %s", w.Code, w.Body.String())
+	}
+}
+
+func TestServerIdleUnloadAndLazyReload(t *testing.T) {
+	eng := &readerEngine{}
+	s := New(eng, 0)
+	s.SetIdleUnload(40 * time.Millisecond)
+	defer s.cancelIdleTimer()
+	h := s.Handler()
+
+	if w := upload(t, h, "first.txt"); w.Code != http.StatusOK {
+		t.Fatalf("first upload: %d %s", w.Code, w.Body.String())
+	}
+	deadline := time.Now().Add(500 * time.Millisecond)
+	for eng.unloads.Load() == 0 && time.Now().Before(deadline) {
+		time.Sleep(15 * time.Millisecond)
+	}
+	if eng.unloads.Load() != 1 {
+		t.Fatalf("unloads = %d, want 1 after idle", eng.unloads.Load())
+	}
+	if w := upload(t, h, "second.txt"); w.Code != http.StatusOK {
+		t.Fatalf("second upload after idle unload: %d %s", w.Code, w.Body.String())
+	}
+	if eng.reloads.Load() != 1 {
+		t.Fatalf("reloads = %d, want 1 on next /convert", eng.reloads.Load())
 	}
 }

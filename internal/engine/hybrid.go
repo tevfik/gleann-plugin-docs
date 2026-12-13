@@ -278,7 +278,7 @@ func (e *EIFDoclingEngine) tesseractReader() *tesseract.Runner {
 // parsers are usable once loaded; Tesseract also needs its executable.
 func (e *EIFDoclingEngine) hybridUsable() bool {
 	if e.hybrid == nil {
-		return false
+		return e.hybridUnloaded
 	}
 	if r := e.tesseractReader(); r != nil {
 		return r.Available()

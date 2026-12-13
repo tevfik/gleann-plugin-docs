@@ -39,7 +39,7 @@ type Edge struct {
 type PluginResult struct {
 	Nodes    []Node `json:"nodes"`
 	Edges    []Edge `json:"edges"`
-	Markdown string `json:"markdown,omitempty"`
+	Markdown string `json:"markdown"`
 	Backend  string `json:"backend,omitempty"`
 }
 

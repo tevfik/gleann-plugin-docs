@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+### Added
+- **Idle session unloading (`--idle-unload` / `GLEANN_DOCS_IDLE_UNLOAD`, e.g. `10m`):** Releases loaded ONNX page-parser sessions and VLM weights after the configured idle period (and calls `debug.FreeOSMemory()`) to free resident RSS on memory-constrained hosts; sessions reload automatically on demand on the next `/convert` request.
+
+### Fixed
+- **Stable `/convert` JSON schema on empty files:** Removed `omitempty` from `PluginResult.Markdown` so `200` responses for empty files always include `"markdown": ""`.
+- **Clearer error for extensionless uploads:** `/convert` now returns `400 "the file name has no extension"` instead of `"Unsupported extension: "` when a filename has no extension.
+
 ## [1.8.2] — 2026-12-10
 
 ### Added
