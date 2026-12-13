@@ -133,11 +133,11 @@ import (
 
 // EIFDoclingEngine runs IBM Docling Granite BitNet vision inference via eif-runtime.
 type EIFDoclingEngine struct {
-	llm           C.eif_llm_t
-	modelPath     string
-	tokenizerPath string
-	loaded        bool
-	mu            sync.Mutex
+	llm            C.eif_llm_t
+	modelPath      string
+	tokenizerPath  string
+	loaded         bool
+	mu             sync.Mutex
 	hybrid         pageParser // ONNX page parser (docparser or Indra): table pages of digital PDFs, OCR fallback
 	hybridUnloaded bool       // true when UnloadIdle closed hybrid; EnsureReady reloads it on demand
 	vlmFailed      bool       // lazy VLM load failed once; do not retry per page
