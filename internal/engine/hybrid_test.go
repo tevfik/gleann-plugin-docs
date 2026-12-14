@@ -333,3 +333,33 @@ func TestIndraWithoutModelsFallsBackToPaddle(t *testing.T) {
 		t.Fatal("unexpected indra parser from an empty model dir")
 	}
 }
+
+func TestPreferIndraInAutoPredicate(t *testing.T) {
+	t.Setenv(envPreferIndra, "")
+	t.Setenv(envEngine, "")
+	t.Setenv(envONNX, "")
+	if preferIndraInAuto() {
+		t.Fatal("preferIndraInAuto true by default")
+	}
+
+	t.Setenv(envPreferIndra, "1")
+	if !preferIndraInAuto() {
+		t.Fatal("preferIndraInAuto false when GLEANN_DOCLING_PREFER_INDRA=1 and engine unset")
+	}
+
+	t.Setenv(envEngine, "auto")
+	if !preferIndraInAuto() {
+		t.Fatal("preferIndraInAuto false when engine=auto")
+	}
+
+	// Explicit paddle (GLEANN_DOCLING_ONNX=1) or tesseract overrides auto preference.
+	t.Setenv(envONNX, "1")
+	if preferIndraInAuto() {
+		t.Fatal("preferIndraInAuto true when GLEANN_DOCLING_ONNX=1")
+	}
+	t.Setenv(envONNX, "")
+	t.Setenv(envEngine, "tesseract")
+	if preferIndraInAuto() {
+		t.Fatal("preferIndraInAuto true when engine=tesseract")
+	}
+}

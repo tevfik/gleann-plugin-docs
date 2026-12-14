@@ -47,6 +47,8 @@ GLEANN_DOCLING_ONNX=1 ./bin/gleann-plugin-docs convert scan.pdf
 | `GLEANN_DOCLING_LAYOUT_ALL_PAGES` | off | Run the page parser on every digital PDF page. By default only digital pages with a picture (`pdfimages -list`: images of at least 64 px a side that are not repeated on most pages) or table-like text (at least 10 short lines with a digit, a third of the page or more) are rendered for tables and picture text; the others keep their text layer without a render |
 | `GLEANN_DOCPARSER_MODELS` | `~/.gleann/models/docparser` | Model directory |
 | `GLEANN_DOCPARSER_OFFLINE` | off | Never download missing models (by default they are fetched on first use) |
+| `GLEANN_DOCLING_ONNX_ENGINE` | `auto` | `auto` (default), `indra` (Datalab Indra 1.2.0 ONNX models), or `tesseract` |
+| `GLEANN_DOCLING_PREFER_INDRA` | off | In `auto` mode, prefer installed Indra models before Layout + PP-OCR |
 | `GLEANN_ORT_LIB` | auto | Path of the ONNX Runtime library |
 
 `make build-embedded` produces `bin/gleann-plugin-docs-embedded` with the models linked in (about
@@ -60,11 +62,27 @@ GLEANN_DOCLING_ONNX=1 ./bin/gleann-plugin-docs convert scan.pdf
 parser, the PP-OCR profile, the Granite VLM and the PDF DPI, see which models are installed, download them
 (SHA-256 checked) and register the plugin in `~/.gleann/plugins.json`. It writes `~/.gleann/docs.json`;
 `GLEANN_DOCS_CONFIG` points elsewhere. Without a terminal use `gleann-plugin-docs config show` and
-`config set <engine|ocr_profile|tesseract_langs|tesseract|dpi|vlm|deep_tables|indra_license_accepted> <value>`.
+`config set <engine|prefer_indra|ocr_profile|tesseract_langs|tesseract|dpi|vlm|deep_tables|indra_license_accepted> <value>`.
 
 A variable that is set always wins over the file. Engines: `auto` (layout + PP-OCR when installed, the
-default), `paddle` (same, downloads what is missing), `indra`, `tesseract` (external command, see below), `off`. `indra` without its models falls
+default; or Indra first when `prefer_indra` is enabled and Indra weights are installed), `paddle` (same, downloads what is missing), `indra`, `tesseract` (external command, see below), `off`. `indra` without its models falls
 back to layout + PP-OCR when that is installed, so scanned pages are never silently dropped.
+
+### Choosing an OCR engine (measured CPU comparison)
+
+| Engine | Weight size | 150-DPI CPU latency | Turkish & Latin diacritics (`ı/i`, `ş/s`, `ğ/g`) | Tables & layout | License |
+| --- | --- | --- | --- | --- | --- |
+| `layout-latin` (`PP-OCRv5`, default) | ~20 MB | ~0.99 s / page | Good on clean prints; can drop dotless `ı` on noisy scans | Layout blocks + Markdown/HTML tables | Apache-2.0 |
+| `indra` (Indra OCR 1.2.0) | 8.3 MB | **~0.41 s / page (~2.5× faster)** | **High accuracy** (deskew + 347/1698-class recogniser) | Reading-order model + clean HTML/Markdown tables | Datalab modified OpenRAIL-M (free under USD 5M revenue/funding & non-competing use) |
+| `tesseract` (`tur+eng`) | external pkg | ~0.8–1.5 s / page | High with `tesseract-ocr-tur` installed | Plain reading order (no layout/figure blocks) | Apache-2.0 |
+
+To prefer Indra automatically whenever its weights are installed while keeping automatic fallback to Layout + PP-OCR:
+
+```bash
+gleann-plugin-docs config set indra_license_accepted true
+gleann-plugin-docs models download --indra
+gleann-plugin-docs config set prefer_indra true
+```
 
 `gleann-plugin-docs --install` registers the plugin with a 900 s request timeout (gleann's default of 120 s
 cut off scanned PDFs of roughly 70 pages at about 1.7 s per page on a 20-core ARM box).

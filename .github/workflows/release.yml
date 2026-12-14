@@ -207,8 +207,26 @@ jobs:
           sha256sum * > checksums.txt
           ls -la
 
+      - name: Extract release notes from CHANGELOG.md
+        id: notes
+        run: |
+          if python3 scripts/extract_changelog.py CHANGELOG.md "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --out "$RUNNER_TEMP/release_notes.md"; then
+            echo "path=$RUNNER_TEMP/release_notes.md" >> "$GITHUB_OUTPUT"
+            echo "generate=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "generate=true" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           files: dist/*
-          generate_release_notes: true
+          body_path: ${{ steps.notes.outputs.path }}
+          generate_release_notes: ${{ steps.notes.outputs.generate == 'true' }}
+
+      - name: Update release notes of an existing release
+        if: steps.notes.outputs.path != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NOTES: ${{ steps.notes.outputs.path }}
+        run: gh release edit "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --notes-file "$NOTES"

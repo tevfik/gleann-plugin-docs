@@ -32,13 +32,13 @@ func modelSets() []modelSet {
 		return docparser.DefaultModels(p)
 	}
 	sets := []modelSet{
-		{"layout-latin", "Layout + PP-OCR (latin)", "Page parser", "latin script, includes Turkish",
+		{"layout-latin", "Layout + PP-OCR (latin)", "Page parser", "Apache-2.0 default (~20 MB, ~1.0 s/page CPU); Latin script, includes Turkish",
 			docparser.ModelDir, layoutSet(docparser.ProfileLatin)},
-		{"layout-chinese", "Layout + PP-OCR (chinese)", "Page parser", "Chinese and English",
+		{"layout-chinese", "Layout + PP-OCR (chinese)", "Page parser", "Apache-2.0 (~24 MB); Chinese and English",
 			docparser.ModelDir, layoutSet(docparser.ProfileChinese)},
 		{"granite-vlm", "Granite-Docling VLM", "Vision model", "for the Granite VLM setting",
 			docparser.VLMModelDir, docparser.VLMModels()},
-		{"indra", "Indra OCR", "Page parser", "for the indra engine",
+		{"indra", "Indra OCR", "Page parser", "~2.5x faster on CPU (8.3 MB, ~0.4 s/page), sharper Turkish diacritics & tables (OpenRAIL-M license)",
 			indra.ModelDir, indra.ModelsFor(remoteIndra)},
 	}
 	// With fallback local, the files of the stages that run on the server are what an outage runs on: offered like

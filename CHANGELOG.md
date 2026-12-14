@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+## [1.9.0] — 2026-12-14
+
+### Added
+- **Opt-in Indra preference in `auto` mode (`prefer_indra` / `GLEANN_DOCLING_PREFER_INDRA`):** When `engine` is `auto`, `indra_license_accepted` is `true`, and Indra OCR 1.2.0 weights are installed, enabling `prefer_indra` automatically selects Indra first (~2.5× faster on CPU at `~0.41 s/page` vs `~0.99 s/page` at 150 DPI, `8.3 MB` weights, sharper Turkish diacritics `ı/i, ş/s, ğ/g` and table extraction) and falls back cleanly to Layout + PP-OCR otherwise. Apache-2.0 Layout + PP-OCR remains the default when `prefer_indra` is off.
+- **Richer model catalog & OCR comparison guide:** `/models`, `/settings`, `README.md`, and `ONNX_BACKEND.md` now surface measured CPU speed, weight sizes, Turkish/Latin accuracy characteristics, and license distinctions across `layout-latin` (PP-OCRv5), `indra`, and `tesseract`.
+- **Automated `CHANGELOG.md` GitHub Release notes:** `.github/workflows/release.yml` now extracts the matching version section from `CHANGELOG.md` via `scripts/extract_changelog.py` when publishing or updating a tagged release.
+
 ## [1.8.3] — 2026-12-13
 
 ### Added

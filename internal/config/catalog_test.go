@@ -32,8 +32,13 @@ func TestCatalogStates(t *testing.T) {
 	}
 	_ = Save(&Config{IndraLicenseAccepted: true})
 	for _, m := range Catalog().List() {
-		if m.ID == "indra" && m.Blocked != "" {
-			t.Errorf("indra still blocked after the license was accepted")
+		if m.ID == "indra" {
+			if m.Blocked != "" {
+				t.Errorf("indra still blocked after the license was accepted")
+			}
+			if m.Note == "" || m.Note == "for the indra engine" {
+				t.Errorf("indra catalog note should describe speed/Turkish benefits, got %q", m.Note)
+			}
 		}
 	}
 }

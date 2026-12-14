@@ -105,6 +105,9 @@ type Config struct {
 
 	// IndraLicenseAccepted records that the user confirmed the Indra weights' license.
 	IndraLicenseAccepted bool `json:"indra_license_accepted,omitempty"`
+	// PreferIndra lets engine=auto try installed Indra weights before Layout + PP-OCR
+	// once IndraLicenseAccepted is true.
+	PreferIndra bool `json:"prefer_indra,omitempty"`
 
 	Completed bool `json:"completed"`
 
@@ -310,6 +313,9 @@ func (c *Config) Env() map[string]string {
 		env["GLEANN_DOCLING_ONNX_ENGINE"] = "tesseract"
 	case EngineOff:
 		env["GLEANN_DOCLING_ONNX"] = "0"
+	}
+	if c.PreferIndra && c.IndraLicenseAccepted && (c.Engine == "" || c.Engine == EngineAuto) {
+		env["GLEANN_DOCLING_PREFER_INDRA"] = "1"
 	}
 	if c.TesseractLangs != "" {
 		env[tesseract.LangsEnv] = c.TesseractLangs

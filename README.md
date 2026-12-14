@@ -52,7 +52,7 @@ The plugin acts as a **document structure expert** — like the AST code indexer
 **Which page reader?** Scanned pages go to the ONNX parser when it is installed (the Granite VLM only when it is missing or `GLEANN_DOCLING_VLM_MAX_PAGES` > 0); see the
 per-page routing above. Measured on a bilingual two-column paper: the ONNX parser reaches ~68 % word recall in ~1 s/page, the VLM 12 % in 12-27 s/page
 (it is weak on dense pages and on Turkish body text), while on clean English scans both read the page well. Set `GLEANN_DOCLING_VLM=0` to keep the
-ONNX parser as the only reader. For scanned documents in Turkish and other languages, `engine: "tesseract"` (needs the `tesseract` command; languages in `GLEANN_TESSERACT_LANGS`, e.g. `tur+eng`) reads scanned pages, images and embedded pictures instead; see [ONNX_BACKEND.md](ONNX_BACKEND.md#tesseract-engine-optional). Not supported: scanned PDFs inside Office files, EMF/WMF/SVG pictures, password-protected files.
+ONNX parser as the only reader. For ~2.5× faster CPU OCR (~0.41 s/page vs ~0.99 s/page, 8.3 MB weights) and noticeably sharper Turkish diacritics (`ı/i`, `ş/s`, `ğ/g`) and table extraction, install the optional **Indra OCR** weights (`gleann-plugin-docs models download --indra`, Datalab modified OpenRAIL-M license) and select `engine: "indra"` (or `prefer_indra: true` in `auto` mode); alternatively, `engine: "tesseract"` (with `GLEANN_TESSERACT_LANGS=tur+eng`) uses the external `tesseract` command under Apache-2.0. See [ONNX_BACKEND.md](ONNX_BACKEND.md#choosing-an-ocr-engine-measured-cpu-comparison). Not supported: scanned PDFs inside Office files, EMF/WMF/SVG pictures, password-protected files.
 
 ---
 

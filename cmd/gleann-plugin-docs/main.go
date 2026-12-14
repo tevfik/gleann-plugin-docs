@@ -613,7 +613,7 @@ func runConfig(args []string) int {
 	}
 	if args[0] != "set" || len(args) != 3 {
 		fmt.Fprintln(os.Stderr, "usage: gleann-plugin-docs config [show | set <key> <value>]\n"+
-			"keys: engine ocr_profile tesseract_langs tesseract dpi vlm deep_tables indra_license_accepted and the infer_* settings (see `config show`);\n"+
+			"keys: engine prefer_indra ocr_profile tesseract_langs tesseract dpi vlm deep_tables indra_license_accepted and the infer_* settings (see `config show`);\n"+
 			"for infer_token give - as the value to read the key from standard input, so it stays out of the process list and shell history")
 		return 2
 	}

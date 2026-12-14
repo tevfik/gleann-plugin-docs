@@ -88,3 +88,27 @@ func TestScanTextCoverageKey(t *testing.T) {
 		t.Error("the default is exported")
 	}
 }
+
+func TestPreferIndraRequiresAcceptedLicenseAndAutoEngine(t *testing.T) {
+	useTemp(t)
+	// Without license acceptance, prefer_indra is NOT exported to the engine.
+	c := &Config{PreferIndra: true, Completed: true}
+	if _, has := c.Env()["GLEANN_DOCLING_PREFER_INDRA"]; has {
+		t.Fatal("prefer_indra exported without indra_license_accepted")
+	}
+	// With license accepted and auto/default engine, it IS exported.
+	c.IndraLicenseAccepted = true
+	if got := c.Env()["GLEANN_DOCLING_PREFER_INDRA"]; got != "1" {
+		t.Fatalf("GLEANN_DOCLING_PREFER_INDRA = %q, want 1", got)
+	}
+	// Explicit non-auto engine does not export auto preference.
+	c.Engine = EnginePaddle
+	if _, has := c.Env()["GLEANN_DOCLING_PREFER_INDRA"]; has {
+		t.Fatal("prefer_indra exported when engine=paddle")
+	}
+	// Round-trip through Settings().Update.
+	target := &Config{}
+	if _, errs := Settings().Update(target, map[string]any{"prefer_indra": true}); len(errs) > 0 || !target.PreferIndra {
+		t.Fatalf("Settings().Update prefer_indra: errs=%v val=%v", errs, target.PreferIndra)
+	}
+}

@@ -57,6 +57,7 @@ type regionReader interface {
 //	                                 picture or table-like text)
 //	GLEANN_DOCPARSER_OFFLINE=1       never download missing models
 //	GLEANN_DOCLING_ONNX_ENGINE=indra use Datalab's Indra OCR models instead of layout + PP-OCR
+//	GLEANN_DOCLING_PREFER_INDRA=1    in auto mode, prefer installed Indra models before layout + PP-OCR
 //	GLEANN_INDRA_MODELS              Indra model directory (default ~/.gleann/models/indra)
 //	GLEANN_DOCLING_ONNX_ENGINE=tesseract  read scanned pages and images with the external tesseract command
 //	GLEANN_TESSERACT_LANGS           tesseract languages, e.g. tur+eng (default eng)
@@ -64,13 +65,14 @@ type regionReader interface {
 //
 // `gleann-plugin-docs tui` writes the same choices to ~/.gleann/docs.json; variables win over the file.
 const (
-	envEngine  = "GLEANN_DOCLING_ONNX_ENGINE"
-	envONNX    = "GLEANN_DOCLING_ONNX"
-	envProfile = "GLEANN_DOCLING_OCR_PROFILE"
-	envDPI     = "GLEANN_DOCLING_DPI"
-	envDeep    = "GLEANN_DOCLING_ONNX_DEEP"
-	envFigure  = "GLEANN_DOCLING_FIGURE_TEXT"
-	envOffline = "GLEANN_DOCPARSER_OFFLINE"
+	envEngine      = "GLEANN_DOCLING_ONNX_ENGINE"
+	envPreferIndra = "GLEANN_DOCLING_PREFER_INDRA"
+	envONNX        = "GLEANN_DOCLING_ONNX"
+	envProfile     = "GLEANN_DOCLING_OCR_PROFILE"
+	envDPI         = "GLEANN_DOCLING_DPI"
+	envDeep        = "GLEANN_DOCLING_ONNX_DEEP"
+	envFigure      = "GLEANN_DOCLING_FIGURE_TEXT"
+	envOffline     = "GLEANN_DOCPARSER_OFFLINE"
 
 	defaultHybridDPI = 150
 )
@@ -98,6 +100,17 @@ func onnxInstalled(profile docparser.OCRProfile, remote *docparser.Remote) bool 
 		}
 	}
 	return true
+}
+
+// preferIndraInAuto reports whether automatic engine selection should try
+// installed Indra weights before Layout + PP-OCR. Explicit GLEANN_DOCLING_ONNX=1
+// (EnginePaddle) or an explicit non-auto GLEANN_DOCLING_ONNX_ENGINE overrides it.
+func preferIndraInAuto() bool {
+	if !envTrue(envPreferIndra) || onnxEnabled() {
+		return false
+	}
+	eng := strings.TrimSpace(os.Getenv(envEngine))
+	return eng == "" || strings.EqualFold(eng, "auto")
 }
 
 func hybridDPI() int {
@@ -137,6 +150,12 @@ func (e *EIFDoclingEngine) initHybrid() {
 			return
 		}
 		log.Printf("[docling-indra] falling back to layout + PP-OCR when it is installed")
+	} else if preferIndraInAuto() {
+		if opt, remote, err := indraOptions(); err == nil && (remote || indra.Installed(indra.ModelDir())) {
+			if e.initIndra(opt) {
+				return
+			}
+		}
 	}
 	profile, err := docparser.ProfileByName(os.Getenv(envProfile))
 	if err != nil {
