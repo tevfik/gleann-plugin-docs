@@ -113,3 +113,27 @@ func TestInstallStartsARegistryAndFollowsALink(t *testing.T) {
 		t.Errorf("not registered: %v", plugins)
 	}
 }
+
+// gleann reads plugins.json from GLEANN_CONFIG_DIR when that is set.
+func TestInstallFollowsConfigDir(t *testing.T) {
+	home, dir := t.TempDir(), t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("GLEANN_CONFIG_DIR", dir)
+	if err := installPlugin(8765); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "plugins.json")
+	if _, byName := readRegistry(t, path); byName["gleann-plugin-docs"] == nil {
+		t.Error("the plugin is not registered in GLEANN_CONFIG_DIR")
+	}
+	if _, err := os.Stat(filepath.Join(home, ".gleann")); err == nil {
+		t.Error("~/.gleann was created")
+	}
+	if err := uninstallPlugin(); err != nil {
+		t.Fatal(err)
+	}
+	if _, byName := readRegistry(t, path); byName["gleann-plugin-docs"] != nil {
+		t.Error("uninstall left the entry")
+	}
+}

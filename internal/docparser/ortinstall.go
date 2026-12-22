@@ -15,6 +15,8 @@ import (
 	"runtime"
 	"strings"
 	"time"
+
+	"github.com/tevfik/gleann-plugin-docs/internal/datadir"
 )
 
 // ORTVersion is the ONNX Runtime release `models download` installs. The Go
@@ -69,11 +71,7 @@ func ORTDownloadSupported() bool {
 // ORTLibDir is where InstallORT puts the runtime (~/.gleann/lib), a directory
 // FindORTLibrary already searches.
 func ORTLibDir() string {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return "lib"
-	}
-	return filepath.Join(home, ".gleann", "lib")
+	return datadir.Path("lib")
 }
 
 // InstallORT downloads the pinned ONNX Runtime NuGet package (or the one named

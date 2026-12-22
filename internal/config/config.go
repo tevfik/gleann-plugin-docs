@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/tevfik/gleann-plugin-docs/internal/datadir"
 	"github.com/tevfik/gleann-plugin-docs/internal/docparser"
 	"github.com/tevfik/gleann-plugin-docs/internal/oip"
 	"github.com/tevfik/gleann-plugin-docs/internal/tesseract"
@@ -172,11 +173,7 @@ func Path() string {
 	if p := os.Getenv(ConfigEnv); p != "" {
 		return p
 	}
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return filepath.Join(".gleann", "docs.json")
-	}
-	return filepath.Join(home, ".gleann", "docs.json")
+	return datadir.Path("docs.json")
 }
 
 // Load reads the config; a missing or unreadable file gives the defaults.

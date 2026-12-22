@@ -26,6 +26,7 @@
 - The unused Python implementation in the repository root (`main.py`, `docling_backend.py`, `section_parser.py`, their tests and requirements). Nothing in the Go plugin or its build used it.
 
 ### Fixed
+- **`GLEANN_CONFIG_DIR`:** `install` registers the plugin in the `plugins.json` gleann reads, and settings, models and libraries are kept there. Before, the plugin always used `~/.gleann`, so gleann with that variable set did not see it. Files that exist only in `~/.gleann` are still found.
 - **`.xlsx` dates** are written as ISO dates like those of `.xls`, no longer as serial numbers; durations (`[h]:mm`) are written as hours in both formats.
 - **Damaged Office files** (a broken shared-string table, sheet, slide or document XML) are answered with 422. They were converted without the broken part, or with the numbers of the strings in the cells.
 - **EPUB** chapters whose file name is escaped in the manifest (`chapter%202.xhtml`) are read; a chapter that is missing from the file is logged.

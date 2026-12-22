@@ -2,9 +2,9 @@ package indra
 
 import (
 	"os"
-	"path/filepath"
 	"slices"
 
+	"github.com/tevfik/gleann-plugin-docs/internal/datadir"
 	"github.com/tevfik/gleann-plugin-docs/internal/docparser"
 )
 
@@ -50,11 +50,7 @@ func ModelDir() string {
 	if d := os.Getenv(ModelDirEnv); d != "" {
 		return d
 	}
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return filepath.Join(".gleann", "models", "indra")
-	}
-	return filepath.Join(home, ".gleann", "models", "indra")
+	return datadir.Path("models", "indra")
 }
 
 // Installed reports whether every model file is present with the right checksum.

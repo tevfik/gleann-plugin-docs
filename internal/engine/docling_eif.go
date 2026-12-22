@@ -128,6 +128,7 @@ import (
 	"unicode/utf8"
 	"unsafe"
 
+	"github.com/tevfik/gleann-plugin-docs/internal/datadir"
 	"github.com/tevfik/gleann-plugin-docs/internal/docparser"
 	"github.com/tevfik/gleann-plugin-docs/internal/parser"
 )
@@ -1236,8 +1237,8 @@ func resolveModelPaths(modelPath, tokenizerPath string) (string, string) {
 	// Only directories of the user or of the installation: a model from a shared
 	// or relative path could be anybody's file.
 	candidateDirs := []string{execDir, filepath.Join(execDir, "models")}
-	if home := os.Getenv("HOME"); filepath.IsAbs(home) {
-		candidateDirs = append(candidateDirs, filepath.Join(home, ".gleann", "models", "granite-docling"), filepath.Join(home, ".gleann", "models"))
+	if d := datadir.Path("models"); filepath.IsAbs(d) {
+		candidateDirs = append(candidateDirs, datadir.Path("models", "granite-docling"), d)
 	}
 
 	if env := os.Getenv("GLEANN_DOCLING_MODEL"); env != "" {

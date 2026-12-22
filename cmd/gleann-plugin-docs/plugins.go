@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/tevfik/gleann-plugin-docs/internal/datadir"
 	"github.com/tevfik/gleann-plugin-docs/internal/httpserver"
 )
 
@@ -21,15 +22,11 @@ type pluginsFile struct {
 	entries []json.RawMessage
 }
 
-// readPlugins reads ~/.gleann/plugins.json; a missing or empty file is an empty
+// readPlugins reads plugins.json in the directory gleann uses; a missing or empty file is an empty
 // registry. A file that does not parse is an error, so it is never overwritten.
 func readPlugins() (*pluginsFile, error) {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return nil, err
-	}
 	pf := &pluginsFile{
-		path:   filepath.Join(home, ".gleann", "plugins.json"),
+		path:   filepath.Join(datadir.Dir(), "plugins.json"),
 		fields: map[string]json.RawMessage{},
 	}
 	// The file is replaced by a rename, which would turn a link into a file.

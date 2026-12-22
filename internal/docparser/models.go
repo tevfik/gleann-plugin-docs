@@ -12,6 +12,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/tevfik/gleann-plugin-docs/internal/datadir"
 )
 
 // ModelDirEnv overrides where the ONNX models are looked up and downloaded to.
@@ -166,11 +168,7 @@ func VLMModelDir() string {
 	if d := os.Getenv(VLMModelDirEnv); d != "" {
 		return d
 	}
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return filepath.Join(".gleann", "models", "granite-docling")
-	}
-	return filepath.Join(home, ".gleann", "models", "granite-docling")
+	return datadir.Path("models", "granite-docling")
 }
 
 // VLMModels returns the model specs needed for the Granite VLM.
@@ -184,11 +182,7 @@ func ModelDir() string {
 	if d := os.Getenv(ModelDirEnv); d != "" {
 		return d
 	}
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return filepath.Join(".gleann", "models", "docparser")
-	}
-	return filepath.Join(home, ".gleann", "models", "docparser")
+	return datadir.Path("models", "docparser")
 }
 
 // ErrModelMissing is returned when a model is neither embedded nor on disk.

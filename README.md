@@ -68,7 +68,7 @@ ONNX parser as the only reader. For ~2.5× faster CPU OCR (~0.41 s/page vs ~0.99
 # 1. Build the standalone binary
 make build
 
-# 2. Register with gleann (registers with priority 10 in ~/.gleann/plugins.json)
+# 2. Register with gleann (registers with priority 10 in ~/.gleann/plugins.json, or in $GLEANN_CONFIG_DIR)
 make install
 ```
 
