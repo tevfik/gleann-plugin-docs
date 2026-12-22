@@ -265,7 +265,7 @@ func TestBackendStatusUsesLookups(t *testing.T) {
 		return "", exec.ErrNotFound
 	}}
 	st := eng.BackendStatus()
-	if !st["pdftotext"] || !st["pdftoppm"] || st["libreoffice"] || st["anydoc"] {
+	if !st["pdftotext"] || !st["pdftoppm"] || st["libreoffice"] || st["anydoc"] != AnyDocEmbedded {
 		t.Fatalf("status %v", st)
 	}
 	first := calls
@@ -282,7 +282,7 @@ func TestBackendStatusUsesLookups(t *testing.T) {
 		}
 		return false
 	}
-	if has(".pdf") || !has(".pdf (scanned)") || !has(".odt") || !has(".doc") {
+	if has(".pdf") || !has(".pdf (scanned)") || has(".odt") == AnyDocEmbedded || has(".doc") == AnyDocEmbedded {
 		t.Errorf("missing = %v", missing)
 	}
 

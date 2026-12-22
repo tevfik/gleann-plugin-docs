@@ -89,6 +89,11 @@ jobs:
           cmake -B ext/bitllm.c/build -S ext/bitllm.c -DCMAKE_BUILD_TYPE=Release
           cmake --build ext/bitllm.c/build --target bitllm_static -j$(nproc)
 
+      # Rust is part of the runner images. The library ends up where the cgo
+      # directives of internal/engine/anydoc_embedded.go look for it.
+      - name: Build anydoc
+        run: cargo build --release --locked --manifest-path ext/anydoc/Cargo.toml
+
       - name: gofmt
         run: test -z "$(gofmt -l cmd internal test)"
 
@@ -98,9 +103,10 @@ jobs:
       - name: Vet
         run: go vet ./...
 
-      # libanydoc is not built in CI; vet still type-checks the cgo wrapper.
-      - name: Vet (anydoc tag, type-check only)
-        run: go vet -tags anydoc ./internal/engine
+      - name: Vet and test with anydoc
+        run: |
+          go vet -tags anydoc ./...
+          go test -tags anydoc -count=1 -run 'AnyDoc|Docx|Missing' ./internal/engine
 
       - name: Test
         run: go test -race -timeout 15m ./...
@@ -157,10 +163,15 @@ jobs:
           cmake -B ext/bitllm.c/build -S ext/bitllm.c -DCMAKE_BUILD_TYPE=Release
           cmake --build ext/bitllm.c/build --target bitllm_static -j$(nproc)
 
+      # Rust is part of the runner images. The library ends up where the cgo
+      # directives of internal/engine/anydoc_embedded.go look for it.
+      - name: Build anydoc
+        run: cargo build --release --locked --manifest-path ext/anydoc/Cargo.toml
+
       - name: Build Binary
         run: |
           mkdir -p dist
-          CGO_ENABLED=1 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags "-s -w -X github.com/tevfik/gleann-plugin-docs/internal/httpserver.PluginVersion=${GITHUB_REF_NAME#v}" \
+          CGO_ENABLED=1 GOOS=linux GOARCH=amd64 go build -trimpath -tags anydoc -ldflags "-s -w -X github.com/tevfik/gleann-plugin-docs/internal/httpserver.PluginVersion=${GITHUB_REF_NAME#v}" \
             -o dist/gleann-plugin-docs-linux-amd64 ./cmd/gleann-plugin-docs
           cd dist
           tar -czf gleann-plugin-docs-linux-amd64.tar.gz gleann-plugin-docs-linux-amd64
@@ -169,6 +180,8 @@ jobs:
         run: |
           scripts/check-glibc-floor.sh "$GLIBC_FLOOR" dist/gleann-plugin-docs-linux-amd64
           HOME="$RUNNER_TEMP/smoke-home" dist/gleann-plugin-docs-linux-amd64 --version
+          printf '{\\rtf1 smoke test}' > "$RUNNER_TEMP/x.rtf"
+          HOME="$RUNNER_TEMP/smoke-home" dist/gleann-plugin-docs-linux-amd64 convert "$RUNNER_TEMP/x.rtf" | grep 'smoke test'
 
       - name: Upload Artifact
         if: ${{ inputs.upload-artifacts }}
@@ -206,10 +219,19 @@ jobs:
             -DCMAKE_BUILD_TYPE=Release
           cmake --build ext/bitllm.c/build --target bitllm_static -j$(nproc)
 
+      - name: Cross-compile anydoc for ARM64
+        env:
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: aarch64-linux-gnu-gcc
+        run: |
+          rustup target add aarch64-unknown-linux-gnu
+          cargo build --release --locked --target aarch64-unknown-linux-gnu --manifest-path ext/anydoc/Cargo.toml
+          mkdir -p ext/anydoc/target/release
+          cp ext/anydoc/target/aarch64-unknown-linux-gnu/release/libanydoc_ffi.a ext/anydoc/target/release/
+
       - name: Build Binary for Linux ARM64
         run: |
           mkdir -p dist
-          CC=aarch64-linux-gnu-gcc CGO_ENABLED=1 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags "-s -w -X github.com/tevfik/gleann-plugin-docs/internal/httpserver.PluginVersion=${GITHUB_REF_NAME#v}" \
+          CC=aarch64-linux-gnu-gcc CGO_ENABLED=1 GOOS=linux GOARCH=arm64 go build -trimpath -tags anydoc -ldflags "-s -w -X github.com/tevfik/gleann-plugin-docs/internal/httpserver.PluginVersion=${GITHUB_REF_NAME#v}" \
             -o dist/gleann-plugin-docs-linux-arm64 ./cmd/gleann-plugin-docs
           cd dist
           tar -czf gleann-plugin-docs-linux-arm64.tar.gz gleann-plugin-docs-linux-arm64
@@ -247,10 +269,15 @@ jobs:
           cmake -B ext/bitllm.c/build -S ext/bitllm.c -DCMAKE_BUILD_TYPE=Release
           cmake --build ext/bitllm.c/build --target bitllm_static -j$(sysctl -n hw.ncpu)
 
+      # Rust is part of the runner images. The library ends up where the cgo
+      # directives of internal/engine/anydoc_embedded.go look for it.
+      - name: Build anydoc
+        run: cargo build --release --locked --manifest-path ext/anydoc/Cargo.toml
+
       - name: Build Binary for macOS ARM64
         run: |
           mkdir -p dist
-          CGO_ENABLED=1 GOOS=darwin GOARCH=arm64 go build -trimpath -ldflags "-s -w -X github.com/tevfik/gleann-plugin-docs/internal/httpserver.PluginVersion=${GITHUB_REF_NAME#v}" \
+          CGO_ENABLED=1 GOOS=darwin GOARCH=arm64 go build -trimpath -tags anydoc -ldflags "-s -w -X github.com/tevfik/gleann-plugin-docs/internal/httpserver.PluginVersion=${GITHUB_REF_NAME#v}" \
             -o dist/gleann-plugin-docs-darwin-arm64 ./cmd/gleann-plugin-docs
           cd dist
           tar -czf gleann-plugin-docs-darwin-arm64.tar.gz gleann-plugin-docs-darwin-arm64

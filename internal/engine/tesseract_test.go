@@ -11,6 +11,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/tevfik/gleann-plugin-docs/internal/tesseract"
@@ -24,6 +25,18 @@ func TestMain(m *testing.M) {
 			_ = os.WriteFile(f, []byte(strings.Join(os.Args[1:], " ")), 0o644)
 		}
 		os.Stdout.WriteString("geçersiz ışık\n")
+		os.Exit(0)
+	}
+	// The embedded anydoc runs this binary again as its child process.
+	if len(os.Args) == 3 && os.Args[1] == AnyDocChildCommand {
+		if os.Getenv("FAKE_ANYDOC_CRASH") != "" {
+			// What a stack overflow in the Rust code does.
+			_ = syscall.Kill(os.Getpid(), syscall.SIGABRT)
+			select {}
+		}
+		if err := RunAnyDocChild(os.Args[2], os.Stdout); err != nil {
+			os.Exit(1)
+		}
 		os.Exit(0)
 	}
 	os.Exit(m.Run())

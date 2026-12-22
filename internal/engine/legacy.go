@@ -19,6 +19,10 @@ import (
 //	GLEANN_SOFFICE=/path/to/soffice   override the binary lookup
 var legacyTarget = map[string]string{".doc": "docx", ".xls": "xlsx", ".ppt": "pptx"}
 
+// openDocTarget is the same for the formats LibreOffice converts only when
+// anydoc is not available.
+var openDocTarget = map[string]string{".odt": "docx", ".ods": "xlsx", ".odp": "pptx", ".rtf": "docx"}
+
 const legacyTimeout = 180 * time.Second
 
 // childWaitDelay is how long a finished or killed child's output pipes may stay
@@ -37,15 +41,19 @@ func findSoffice() (string, error) {
 			return p, nil
 		}
 	}
-	return "", fmt.Errorf("%w: legacy Office files (.doc/.xls/.ppt) need LibreOffice (install it or set GLEANN_SOFFICE), or save the file as .docx/.xlsx/.pptx", ErrBackendUnavailable)
+	return "", fmt.Errorf("%w: this format needs LibreOffice (install it or set GLEANN_SOFFICE), or save the file as .docx/.xlsx/.pptx", ErrBackendUnavailable)
 }
 
-// convertLegacyOffice converts path to its OOXML twin inside a temporary
+// convertWithSoffice converts path to its OOXML twin inside a temporary
 // directory and returns the new path plus a cleanup function.
-func convertLegacyOffice(ctx context.Context, path string) (string, func(), error) {
-	target, ok := legacyTarget[strings.ToLower(filepath.Ext(path))]
-	if !ok {
-		return "", nil, fmt.Errorf("not a legacy Office file: %s", filepath.Base(path))
+func convertWithSoffice(ctx context.Context, path string) (string, func(), error) {
+	ext := strings.ToLower(filepath.Ext(path))
+	target := legacyTarget[ext]
+	if target == "" {
+		target = openDocTarget[ext]
+	}
+	if target == "" {
+		return "", nil, fmt.Errorf("not a format for LibreOffice: %s", filepath.Base(path))
 	}
 	soffice, err := findSoffice()
 	if err != nil {

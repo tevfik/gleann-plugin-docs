@@ -15,6 +15,7 @@ import (
 
 	"github.com/tevfik/gleann-plugin-docs/internal/config"
 	"github.com/tevfik/gleann-plugin-docs/internal/docparser"
+	"github.com/tevfik/gleann-plugin-docs/internal/engine"
 	"github.com/tevfik/gleann-plugin-docs/internal/indra"
 	"github.com/tevfik/gleann-plugin-docs/internal/tesseract"
 )
@@ -478,6 +479,14 @@ func (m Model) View() string {
 			b.WriteString("  " + WarnBadge.Render("⚠ missing ") + "tesseract" + DescStyle.Render(" ("+tesseract.InstallHint+")") + "\n")
 		} else {
 			b.WriteString("  " + SuccessBadge.Render("✓ ok      ") + "tesseract " + DescStyle.Render(p) + "\n")
+		}
+	}
+
+	for _, t := range engine.SystemTools() {
+		if t.OK {
+			b.WriteString("  " + SuccessBadge.Render("✓ ok      ") + t.Name + "\n")
+		} else {
+			b.WriteString("  " + WarnBadge.Render("⚠ missing ") + t.Name + DescStyle.Render(" (for "+t.NeededFor+"): "+t.Hint()) + "\n")
 		}
 	}
 

@@ -14,8 +14,8 @@ import (
 // A failing anydoc CLI is corrupt input (422), and its error must not carry
 // the temporary upload path.
 func TestAnyDocFailureIsCorruptInputWithoutTempPath(t *testing.T) {
-	if HasInProcessAnyDoc {
-		t.Skip("built with in-process anydoc; the CLI path is not compiled")
+	if AnyDocEmbedded {
+		t.Skip("built with anydoc; the CLI is not used")
 	}
 	binDir := t.TempDir()
 	fake := filepath.Join(binDir, "anydoc")

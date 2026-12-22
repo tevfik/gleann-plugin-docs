@@ -331,6 +331,17 @@ func (e *EIFDoclingEngine) Convert(ctx context.Context, filePath string) (string
 	return md, pages, nil
 }
 
+// anyDocResult charges the Markdown of a finished anydoc run to the budget.
+func anyDocResult(ob *outBudget, md string, err error) (string, int, error) {
+	if err != nil {
+		return "", 0, fmt.Errorf("conversion failed: %w", err)
+	}
+	if err := chargeText(ob, md); err != nil {
+		return "", 0, err
+	}
+	return md, 1, nil
+}
+
 func (e *EIFDoclingEngine) convert(ctx context.Context, filePath string) (string, int, error) {
 	ext := strings.ToLower(filepath.Ext(filePath))
 	_, ob := budgetFrom(ctx)
@@ -348,7 +359,12 @@ func (e *EIFDoclingEngine) convert(ctx context.Context, filePath string) (string
 
 	// Legacy binary Office: convert to OOXML, then recurse into the native extractors.
 	if _, legacy := legacyTarget[ext]; legacy {
-		converted, cleanup, err := convertLegacyOffice(ctx, filePath)
+		converted, cleanup, err := convertWithSoffice(ctx, filePath)
+		if errors.Is(err, ErrBackendUnavailable) { // no LibreOffice
+			if md, aerr := convertAnyDoc(ctx, filePath); !errors.Is(aerr, errAnyDocNotAvailable) {
+				return anyDocResult(ob, md, aerr)
+			}
+		}
 		if err != nil {
 			return "", 0, err
 		}
@@ -369,16 +385,20 @@ func (e *EIFDoclingEngine) convert(ctx context.Context, filePath string) (string
 		}
 		return text, 1, nil
 	case ".odt", ".ods", ".odp", ".rtf":
+		// anydoc goes first: it is much faster, and LibreOffice replaces date
+		// fields with the current date.
 		md, err := convertAnyDoc(ctx, filePath)
-		if err != nil {
-			return "", 0, fmt.Errorf("conversion failed: %w", err)
+		if !errors.Is(err, errAnyDocNotAvailable) {
+			return anyDocResult(ob, md, err)
 		}
-		if err := chargeText(ob, md); err != nil {
+		converted, cleanup, err := convertWithSoffice(ctx, filePath)
+		if err != nil {
 			return "", 0, err
 		}
-		return md, 1, nil
+		defer cleanup()
+		return e.Convert(ctx, converted)
 	case ".docx":
-		if md, err := convertAnyDoc(ctx, filePath); err == nil && md != "" {
+		if md, err := convertInstalledAnyDoc(ctx, filePath); err == nil && md != "" {
 			if err := chargeText(ob, md); err != nil {
 				return "", 0, err
 			}
@@ -392,7 +412,7 @@ func (e *EIFDoclingEngine) convert(ctx context.Context, filePath string) (string
 		md, err = e.appendEmbeddedImageText(ctx, md, filePath, "word/media")
 		return md, 1, err
 	case ".pptx":
-		if md, err := convertAnyDoc(ctx, filePath); err == nil && md != "" {
+		if md, err := convertInstalledAnyDoc(ctx, filePath); err == nil && md != "" {
 			if err := chargeText(ob, md); err != nil {
 				return "", 0, err
 			}
@@ -406,7 +426,7 @@ func (e *EIFDoclingEngine) convert(ctx context.Context, filePath string) (string
 		md, err = e.appendEmbeddedImageText(ctx, md, filePath, "ppt/media")
 		return md, pages, err
 	case ".xlsx":
-		if md, err := convertAnyDoc(ctx, filePath); err == nil && md != "" {
+		if md, err := convertInstalledAnyDoc(ctx, filePath); err == nil && md != "" {
 			if err := chargeText(ob, md); err != nil {
 				return "", 0, err
 			}

@@ -12,12 +12,15 @@ pub extern "C" fn anydoc_convert(path: *const c_char) -> *mut c_char {
         Err(_) => return std::ptr::null_mut(),
     };
 
-    match anydoc::to_markdown(path_str) {
-        Ok(md) => match CString::new(md) {
+    // A panic of the parser must not cross the C boundary (that aborts the
+    // process): it means the file cannot be read, like any other error.
+    let result = std::panic::catch_unwind(|| anydoc::to_markdown(path_str).ok());
+    match result.ok().flatten() {
+        Some(md) => match CString::new(md) {
             Ok(c) => c.into_raw(),
             Err(_) => std::ptr::null_mut(),
         },
-        Err(_) => std::ptr::null_mut(),
+        None => std::ptr::null_mut(),
     }
 }
 

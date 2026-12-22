@@ -21,11 +21,21 @@ import (
 	"github.com/tevfik/gleann-plugin-docs/internal/httpserver"
 	"github.com/tevfik/gleann-plugin-docs/internal/indra"
 	"github.com/tevfik/gleann-plugin-docs/internal/parser"
+	"github.com/tevfik/gleann-plugin-docs/internal/systools"
 	"github.com/tevfik/gleann-plugin-docs/internal/tui"
 	"github.com/tevfik/gleann/modules/settings"
 )
 
 func main() {
+	// Child process of a conversion: nothing else of the plugin is needed.
+	if len(os.Args) == 3 && os.Args[1] == engine.AnyDocChildCommand {
+		if err := engine.RunAnyDocChild(os.Args[2], os.Stdout); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
+
 	serveFlag := flag.Bool("serve", false, "Run HTTP plugin daemon for gleann integration")
 	portFlag := flag.Int("port", 8765, "HTTP server port")
 	modelFlag := flag.String("model", "", "Path to granite_docling_bitnet_dense.eifm")
@@ -43,6 +53,7 @@ func main() {
 		fmt.Fprintf(os.Stderr, "  gleann-plugin-docs serve [--port 8765]          run HTTP plugin daemon for gleann\n")
 		fmt.Fprintf(os.Stderr, "  gleann-plugin-docs serve enable|disable|status  background server that starts at login\n")
 		fmt.Fprintf(os.Stderr, "  gleann-plugin-docs models <download|verify|list> manage OCR & VLM model weights\n")
+		fmt.Fprintf(os.Stderr, "  gleann-plugin-docs deps [--json]                external programs and how to install missing ones\n")
 		fmt.Fprintf(os.Stderr, "  gleann-plugin-docs update [--check] [--force]   update from the latest GitHub release\n")
 		fmt.Fprintf(os.Stderr, "  gleann-plugin-docs install                      register plugin in ~/.gleann/plugins.json\n")
 		fmt.Fprintf(os.Stderr, "  gleann-plugin-docs uninstall                    remove plugin from ~/.gleann/plugins.json\n")
@@ -134,6 +145,11 @@ func main() {
 		}
 		fmt.Println("Plugin registered successfully into ~/.gleann/plugins.json")
 		return
+	}
+
+	if len(os.Args) > 1 && os.Args[1] == "deps" {
+		asJSON := len(os.Args) > 2 && strings.TrimLeft(os.Args[2], "-") == "json"
+		os.Exit(systools.Print(os.Stdout, engine.SystemTools(), asJSON))
 	}
 
 	if len(os.Args) > 1 && os.Args[1] == "models" {

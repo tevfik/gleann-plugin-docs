@@ -14,6 +14,8 @@
 - **Model downloads** stop at the published size, and the Granite VLM files come from a fixed revision like the other models.
 
 ### Added
+- **OpenDocument and RTF files work without extra software.** The release binaries contain anydoc, which reads `.odt`, `.ods`, `.odp` and `.rtf`, and `.doc` and `.ppt` where LibreOffice is not installed. It runs in a child process, so a file that crashes it fails alone. The binary grows by about 14 MB. A build without Rust converts these formats with LibreOffice when no `anydoc` command is found.
+- **`gleann-plugin-docs deps`** lists missing external programs with the command that installs them; the setup screen shows the same.
 - **License:** the plugin is under the MIT License.
 - **Text files that are not UTF-8** (`.txt`, `.md`, `.csv`, `.html`): a byte order mark or, in HTML, the declared charset is followed; other files are read as Windows-1254, which also covers Western European text except Icelandic. `GLEANN_DOCS_TEXT_ENCODING` names another encoding. Before, letters outside ASCII were lost.
 

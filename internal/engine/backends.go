@@ -106,11 +106,8 @@ func (e *EIFDoclingEngine) MissingFormats() []string {
 	if !ocr {
 		out = append(out, ".png (OCR)", ".jpg (OCR)", ".tif (OCR)", ".bmp (OCR)", ".webp (OCR)")
 	}
-	if !b["anydoc"] {
-		out = append(out, ".odt", ".ods", ".odp", ".rtf")
-	}
-	if !b["libreoffice"] {
-		out = append(out, ".doc", ".ppt")
+	if !b["anydoc"] && !b["libreoffice"] { // either converts all of these
+		out = append(out, ".doc", ".ppt", ".odt", ".ods", ".odp", ".rtf")
 	}
 	sort.Strings(out)
 	return out

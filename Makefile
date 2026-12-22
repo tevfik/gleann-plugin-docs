@@ -22,12 +22,18 @@ build-bitllm:
 build-anydoc:
 	@if [ ! -f ext/anydoc/target/release/libanydoc_ffi.a ]; then \
 		echo "🔧 Building anydoc static library..."; \
-		cd ext/anydoc && cargo build --release; \
+		cd ext/anydoc && cargo build --release --locked; \
 	fi
 
+# With Rust installed, build links anydoc (.odt .ods .odp .rtf) like the releases do.
+ifneq ($(shell command -v cargo 2>/dev/null),)
+build: build-all
+else
 build: build-bitllm
+	@echo "ℹ️  cargo not found: building without anydoc; .odt/.ods/.odp/.rtf then need LibreOffice"
 	@mkdir -p $(BIN_DIR)
 	go build -o $(BIN_DIR)/$(BINARY_NAME) ./$(SRC_DIR)
+endif
 
 build-all: build-bitllm build-anydoc
 	@mkdir -p $(BIN_DIR)

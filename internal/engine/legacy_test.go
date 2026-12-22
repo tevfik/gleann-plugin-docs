@@ -64,6 +64,11 @@ func TestLegacyOfficeMatchesOOXML(t *testing.T) {
 }
 
 func TestLegacyOfficeWithoutLibreOfficeSaysWhatToDo(t *testing.T) {
+	if AnyDocEmbedded {
+		t.Skip("anydoc reads .doc in this build")
+	}
+	t.Setenv("PATH", t.TempDir())
+	t.Setenv("HOME", t.TempDir())
 	t.Setenv("GLEANN_SOFFICE", filepath.Join(t.TempDir(), "nope"))
 	f := filepath.Join(t.TempDir(), "x.doc")
 	os.WriteFile(f, []byte("x"), 0o644)
