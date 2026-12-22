@@ -2,7 +2,6 @@ package engine
 
 import (
 	"context"
-	"os"
 	"strings"
 	"testing"
 )
@@ -16,25 +15,14 @@ func TestAnyDocSupported(t *testing.T) {
 }
 
 func TestAnyDocConvert(t *testing.T) {
-	ctx := context.Background()
-
-	if HasInProcessAnyDoc {
-		docxPath := "/home/tevfik/WORKSPACE/gleann/tests/e2e/fixtures/binary/technical_report.docx"
-		if _, err := os.Stat(docxPath); err == nil {
-			md, err := convertAnyDoc(ctx, docxPath)
-			if err != nil {
-				t.Fatalf("convertAnyDoc failed: %v", err)
-			}
-			if !strings.Contains(md, "Vector Database Performance Report") {
-				t.Errorf("expected markdown to contain report title, got: %s", md[:min(len(md), 100)])
-			}
-		}
+	if !HasInProcessAnyDoc {
+		t.Skip("built without the anydoc tag")
 	}
-}
-
-func min(a, b int) int {
-	if a < b {
-		return a
+	md, err := convertAnyDoc(context.Background(), "../../testdata/documents/technical_report.docx")
+	if err != nil {
+		t.Fatalf("convertAnyDoc failed: %v", err)
 	}
-	return b
+	if !strings.Contains(md, "Vector Database Performance Report") {
+		t.Errorf("expected markdown to contain report title, got: %.100s", md)
+	}
 }

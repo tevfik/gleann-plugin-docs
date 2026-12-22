@@ -13,6 +13,8 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+
+	"golang.org/x/image/tiff"
 )
 
 // Limits on untrusted input. Each can be raised or lowered with an environment
@@ -370,6 +372,11 @@ func chargeText(ob *outBudget, s string) error { return ob.take(len(s)) }
 func checkImageConfig(r io.ReadSeeker, maxPixels int64) (err error) {
 	defer recoverImagePanic(&err)
 	cfg, _, err := image.DecodeConfig(r)
+	var tiffErr tiff.FormatError
+	if errors.As(err, &tiffErr) && string(tiffErr) == "image too large" {
+		// The TIFF decoder refuses dimensions it cannot address before it reports them.
+		return fmt.Errorf("%w: %w", ErrImageTooLarge, err)
+	}
 	if err != nil {
 		return fmt.Errorf("%w: %w", ErrCorruptInput, err)
 	}

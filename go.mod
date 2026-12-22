@@ -2,7 +2,7 @@ module github.com/tevfik/gleann-plugin-docs
 
 go 1.27.0
 
-toolchain go1.27.4
+toolchain go1.27.5
 
 require (
 	github.com/charmbracelet/bubbletea v1.3.10
@@ -10,8 +10,8 @@ require (
 	github.com/extrame/ole2 v0.0.0-20160812065207-d69429661ad7
 	github.com/tevfik/gleann/modules/settings v0.0.0-20261026125249-6940c866c9f4
 	github.com/yalue/onnxruntime_go v1.26.0
-	golang.org/x/image v0.30.0
-	golang.org/x/net v0.61.0
+	golang.org/x/image v0.49.0
+	golang.org/x/net v0.65.0
 )
 
 require (
@@ -30,6 +30,6 @@ require (
 	github.com/muesli/termenv v0.16.0 // indirect
 	github.com/rivo/uniseg v0.4.7 // indirect
 	github.com/xo/terminfo v0.0.0-20220910002029-abceb7e1c41e // indirect
-	golang.org/x/sys v0.49.0 // indirect
-	golang.org/x/text v0.43.0 // indirect
+	golang.org/x/sys v0.51.0 // indirect
+	golang.org/x/text v0.45.0 // indirect
 )

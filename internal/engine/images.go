@@ -17,8 +17,7 @@ import (
 	"sort"
 	"strings"
 
-	_ "golang.org/x/image/bmp"  // .bmp inputs
-	_ "golang.org/x/image/tiff" // .tif/.tiff inputs
+	_ "golang.org/x/image/bmp"  // .bmp inputs (.tif/.tiff: limits.go imports the TIFF decoder)
 	_ "golang.org/x/image/webp" // .webp inputs
 )
 

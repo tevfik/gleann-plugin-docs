@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+### Security
+- **Dependencies and toolchain:** Go 1.27.5, `golang.org/x/net` v0.65.0 and `golang.org/x/image` v0.49.0. A TIFF whose size the new decoder refuses by itself is still answered with 413.
+
 ## [1.9.0] — 2026-12-14
 
 ### Added
