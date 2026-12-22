@@ -123,6 +123,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 	"unicode"
 	"unicode/utf8"
 	"unsafe"
@@ -596,9 +597,11 @@ func envTrue(name string) bool {
 // pdfPageTexts returns the text layer of every page (pdftotext separates pages
 // with a form feed).
 func pdfPageTexts(ctx context.Context, pdfPath string) ([]string, error) {
-	cmd := exec.CommandContext(ctx, "pdftotext", pdfPath, "-")
-	cmd.Env = popplerEnv()
-	out, err := cmd.Output()
+	// Twice the Markdown cap: page text is trimmed before it is charged.
+	out, err := runLimitedFor(ctx, pdfTextTimeout, 2*MaxMarkdownBytes(), "pdftotext", pdfPath, "-")
+	if errors.Is(err, errPopplerOutput) {
+		return nil, fmt.Errorf("%w: the text layer of the PDF: %w", ErrTooLarge, err)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -714,7 +717,18 @@ func renderPDFPagesDPI(ctx context.Context, pdfPath string, first, last, dpi int
 		args = append(args, "-f", strconv.Itoa(first), "-l", strconv.Itoa(last))
 	}
 	args = append(args, pdfPath, filepath.Join(tmpDir, "page"))
+	if err := checkRenderSize(ctx, pdfPath, max(first, 1), max(last, first, 1), dpi); err != nil {
+		cleanup()
+		return nil, func() {}, err
+	}
+	timeout := renderTimeout * time.Duration(max(last-first, 0)+1)
+	if first <= 0 {
+		timeout = renderPages * renderTimeout // all pages, their number unknown
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
 	cmd := exec.CommandContext(ctx, "pdftoppm", args...)
+	cmd.WaitDelay = childWaitDelay
 	cmd.Env = popplerEnv()
 	var stderr limitedBuffer
 	cmd.Stderr = &stderr
@@ -762,6 +776,9 @@ func (e *EIFDoclingEngine) convertPDF(ctx context.Context, pdfPath string) (stri
 	force := envTrue("GLEANN_DOCLING_FORCE_VLM")
 
 	pages, err := pdfPageTexts(ctx, pdfPath)
+	if errors.Is(err, ErrTooLarge) || errors.Is(err, context.DeadlineExceeded) {
+		return "", 0, err
+	}
 	if err != nil {
 		if cerr := pdfParseError(ctx, pdfPath, err); cerr != nil {
 			// A copy-restricted PDF can still be read by OCR/VLM from its
@@ -792,41 +809,24 @@ func (e *EIFDoclingEngine) convertPDF(ctx context.Context, pdfPath string) (stri
 	vlmPages, budget := 0, vlmPageBudget()
 	done := make([]bool, len(pages))
 	if e.hybrid == nil && e.vlmUsable() {
-		// VLM only: render the scanned pages, then pipeline them through the model.
-		var imgs []string
-		var pageIdx []int
+		// VLM only: render the scanned pages, then pipeline them through the model,
+		// a batch at a time so that only its page images are on disk.
+		var todo []int
 		for i := range pages {
-			if !needsOCR(i) {
-				continue
+			if needsOCR(i) {
+				todo = append(todo, i)
 			}
-			if ctx.Err() != nil {
-				return "", 0, ctx.Err()
-			}
-			r, cleanup, err := renderPDFPagesDPI(ctx, pdfPath, i+1, i+1, e.pageDPI())
-			if err != nil {
-				log.Printf("[docling-eif] warning: page %d: %v", i+1, err)
-				continue
-			}
-			defer cleanup()
-			imgs = append(imgs, r[0])
-			pageIdx = append(pageIdx, i)
 		}
-		if len(imgs) > 1 {
-			mds, errs := e.convertImagesVLM(ctx, imgs)
-			for k, idx := range pageIdx {
+		for len(todo) > 1 {
+			batch := todo[:min(renderPages, len(todo))]
+			todo = todo[len(batch):]
+			if err := e.readPagesVLM(ctx, pdfPath, batch, func(idx int, md string) error {
 				done[idx] = true
-				if errs[k] != nil {
-					if ctx.Err() != nil {
-						return "", 0, ctx.Err()
-					}
-					log.Printf("[docling-eif] warning: failed page %d: %v", idx+1, errs[k])
-					return "", 0, pageFailure(errs[k], fmt.Sprintf("OCR failed on page %d of %s", idx+1, filepath.Base(pdfPath)))
-				}
-				mds[k] = mergeLayer(pages[idx], mds[k])
-				if err := chargeText(ob, mds[k]); err != nil {
-					return "", 0, err
-				}
-				result[idx] = mds[k]
+				md = mergeLayer(pages[idx], md)
+				result[idx] = md
+				return chargeText(ob, md)
+			}); err != nil {
+				return "", 0, err
 			}
 		}
 	}
@@ -907,6 +907,41 @@ func (e *EIFDoclingEngine) convertPDF(ctx context.Context, pdfPath string) (stri
 		return "", 0, err
 	}
 	return joined, len(pages), nil
+}
+
+// readPagesVLM renders the given pages (0-based) and reads them with the VLM,
+// handing each result to keep. A page that cannot be rendered is left to the
+// caller, which renders and reports it on its own.
+func (e *EIFDoclingEngine) readPagesVLM(ctx context.Context, pdfPath string, pages []int, keep func(idx int, md string) error) error {
+	var imgs []string
+	var pageIdx []int
+	for _, i := range pages {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		r, cleanup, err := renderPDFPagesDPI(ctx, pdfPath, i+1, i+1, e.pageDPI())
+		if err != nil {
+			log.Printf("[docling-eif] warning: page %d: %v", i+1, err)
+			continue
+		}
+		defer cleanup()
+		imgs = append(imgs, r[0])
+		pageIdx = append(pageIdx, i)
+	}
+	mds, errs := e.convertImagesVLM(ctx, imgs)
+	for k, idx := range pageIdx {
+		if errs[k] != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			log.Printf("[docling-eif] warning: failed page %d: %v", idx+1, errs[k])
+			return pageFailure(errs[k], fmt.Sprintf("OCR failed on page %d of %s", idx+1, filepath.Base(pdfPath)))
+		}
+		if err := keep(idx, mds[k]); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // pdfPicturePages returns the pages (1-based) that have a picture, from pdfimages -list. An image object drawn on
@@ -1098,45 +1133,20 @@ func (e *EIFDoclingEngine) convertPDFAllVLM(ctx context.Context, pdfPath string)
 		return "", 0, fmt.Errorf("%w: cannot read %s: no text layer available and neither OCR nor the VLM is available (set GLEANN_DOCLING_ONNX=1 or GLEANN_DOCLING_VLM=1)", ErrBackendUnavailable, filepath.Base(pdfPath))
 	}
 
-	imgs, cleanup, err := renderPDFPagesDPI(ctx, pdfPath, 0, 0, e.pageDPI())
-	if err != nil {
-		return "", 0, err
-	}
-	defer cleanup()
-
+	// A few pages at a time, so that only their images are on disk. When the
+	// page count is unknown all pages are rendered in one run.
 	var pageMarkdowns []string
-	if e.hybrid == nil {
-		mds, errs := e.convertImagesVLM(ctx, imgs)
-		for i, md := range mds {
-			if errs[i] != nil {
-				if ctx.Err() != nil {
-					return "", 0, ctx.Err()
-				}
-				log.Printf("[docling-eif] warning: failed page %s: %v", imgs[i], errs[i])
-				return "", 0, pageFailure(errs[i], fmt.Sprintf("OCR failed on page %d of %s", i+1, filepath.Base(pdfPath)))
-			}
-			if err := chargeText(ob, md); err != nil {
-				return "", 0, err
-			}
-			pageMarkdowns = append(pageMarkdowns, md)
+	total := pdfPageCount(ctx, pdfPath)
+	for first := 1; first <= max(total, 1); first += renderPages {
+		from, to := 0, 0
+		if total > 0 {
+			from, to = first, min(first+renderPages-1, total)
 		}
-	}
-	for pageNo, img := range imgs {
-		if e.hybrid == nil {
-			break
-		}
-		if ctx.Err() != nil {
-			return "", 0, ctx.Err()
-		}
-		md, err := e.convertPage(ctx, img)
+		mds, err := e.readRenderedPages(ctx, ob, pdfPath, from, to)
 		if err != nil {
-			log.Printf("[docling-eif] warning: failed page %s: %v", img, err)
-			return "", 0, pageFailure(err, fmt.Sprintf("OCR failed on page %d of %s", pageNo+1, filepath.Base(pdfPath)))
-		}
-		if err := chargeText(ob, md); err != nil {
 			return "", 0, err
 		}
-		pageMarkdowns = append(pageMarkdowns, md)
+		pageMarkdowns = append(pageMarkdowns, mds...)
 	}
 	if len(pageMarkdowns) == 0 {
 		return "", 0, fmt.Errorf("no content extracted from pdf pages")
@@ -1145,7 +1155,37 @@ func (e *EIFDoclingEngine) convertPDFAllVLM(ctx context.Context, pdfPath string)
 	if err != nil {
 		return "", 0, err
 	}
-	return joined, len(imgs), nil
+	return joined, len(pageMarkdowns), nil
+}
+
+// readRenderedPages renders pages first..last (1-based, 0 = all) and reads each
+// image with the page parser, or with the VLM when there is none.
+func (e *EIFDoclingEngine) readRenderedPages(ctx context.Context, ob *outBudget, pdfPath string, first, last int) ([]string, error) {
+	imgs, cleanup, err := renderPDFPagesDPI(ctx, pdfPath, first, last, e.pageDPI())
+	if err != nil {
+		return nil, err
+	}
+	defer cleanup()
+	mds, errs := make([]string, len(imgs)), make([]error, len(imgs))
+	if e.hybrid == nil {
+		mds, errs = e.convertImagesVLM(ctx, imgs)
+	}
+	for i, img := range imgs {
+		if e.hybrid != nil && ctx.Err() == nil {
+			mds[i], errs[i] = e.convertPage(ctx, img)
+		}
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		if errs[i] != nil {
+			log.Printf("[docling-eif] warning: failed page %s: %v", img, errs[i])
+			return nil, pageFailure(errs[i], fmt.Sprintf("OCR failed on page %d of %s", max(first, 1)+i, filepath.Base(pdfPath)))
+		}
+		if err := chargeText(ob, mds[i]); err != nil {
+			return nil, err
+		}
+	}
+	return mds, nil
 }
 
 func extractPageNumber(path string) int {
@@ -1172,14 +1212,11 @@ func resolveModelPaths(modelPath, tokenizerPath string) (string, string) {
 	execPath, _ := os.Executable()
 	execDir := filepath.Dir(execPath)
 
-	candidateDirs := []string{
-		execDir,
-		filepath.Join(execDir, "models"),
-		filepath.Join(os.Getenv("HOME"), ".gleann", "models", "granite-docling"),
-		filepath.Join(os.Getenv("HOME"), ".gleann", "models"),
-		"/tmp/hf_test_model",
-		"artifacts/granite_docling",
-		"../../gleann/ext/eif-runtime/artifacts/granite_docling",
+	// Only directories of the user or of the installation: a model from a shared
+	// or relative path could be anybody's file.
+	candidateDirs := []string{execDir, filepath.Join(execDir, "models")}
+	if home := os.Getenv("HOME"); filepath.IsAbs(home) {
+		candidateDirs = append(candidateDirs, filepath.Join(home, ".gleann", "models", "granite-docling"), filepath.Join(home, ".gleann", "models"))
 	}
 
 	if env := os.Getenv("GLEANN_DOCLING_MODEL"); env != "" {

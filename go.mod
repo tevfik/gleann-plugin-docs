@@ -7,7 +7,6 @@ toolchain go1.27.5
 require (
 	github.com/charmbracelet/bubbletea v1.3.10
 	github.com/charmbracelet/lipgloss v1.1.0
-	github.com/extrame/ole2 v0.0.0-20160812065207-d69429661ad7
 	github.com/tevfik/gleann/modules/settings v0.0.0-20261026125249-6940c866c9f4
 	github.com/yalue/onnxruntime_go v1.26.0
 	golang.org/x/image v0.49.0

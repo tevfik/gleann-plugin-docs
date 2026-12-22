@@ -3,7 +3,6 @@ package engine
 import (
 	"encoding/binary"
 	"fmt"
-	"io"
 	"math"
 	"os"
 	"sort"
@@ -11,13 +10,10 @@ import (
 	"strings"
 	"time"
 	"unicode/utf16"
-
-	"github.com/extrame/ole2"
 )
 
 // Pure-Go reader for legacy BIFF8 workbooks (.xls, Excel 97-2003), so these files need no
-// LibreOffice. Only the OLE2 container comes from a library (extrame/ole2); the BIFF records
-// are parsed here because the available xls libraries render every custom-format number as a
+// LibreOffice. ole2.go reads the container; the BIFF records are parsed here because the available xls libraries render every custom-format number as a
 // date and return a placeholder for formula cells.
 //
 // Cells are rendered like ExtractXLSX: strings as stored, numbers shortest-round-trip, booleans
@@ -70,27 +66,19 @@ func extractXLS(ob *outBudget, filePath string) (md string, sheets int, err erro
 		return "", 0, err
 	}
 	defer f.Close()
-	o, err := ole2.Open(f, "utf-8")
+	fi, err := f.Stat()
 	if err != nil {
-		return "", 0, fmt.Errorf("xls: not an OLE2 file: %w", err)
+		return "", 0, err
 	}
-	dir, err := o.ListDir()
+	o, err := openOLE(f, fi.Size())
 	if err != nil {
 		return "", 0, fmt.Errorf("xls: %w", err)
 	}
-	var book, root *ole2.File
-	for _, d := range dir {
-		switch d.Name() {
-		case "Workbook", "Book":
-			book = d
-		case "Root Entry":
-			root = d
-		}
-	}
+	book := o.find("Workbook", "Book") // a file saved for both Excel 97 and 95 holds both
 	if book == nil {
 		return "", 0, fmt.Errorf("xls: no Workbook stream (BIFF5 or not an Excel file)")
 	}
-	stream, err := io.ReadAll(o.OpenFile(book, root))
+	stream, err := o.stream(book)
 	if err != nil {
 		return "", 0, fmt.Errorf("xls: %w", err)
 	}

@@ -4,6 +4,10 @@
 
 ### Security
 - **Dependencies and toolchain:** Go 1.27.5, `golang.org/x/net` v0.65.0 and `golang.org/x/image` v0.49.0. A TIFF whose size the new decoder refuses by itself is still answered with 413.
+- **Damaged `.xls` files:** the container of legacy workbooks is read by a bounded reader of our own (`extrame/ole2` is gone). A damaged allocation table ended the whole daemon or read until memory ran out; it is 422 now.
+- **Huge PDF pages:** page sizes are checked before `pdftoppm` runs (a 320-byte PDF could write a TIFF over 1 GB); such a page is 413. Documents that are read as images are rendered 8 pages at a time, and every poppler call has a time and an output limit.
+- **LibreOffice timeout:** the deadline ends LibreOffice and everything it started; before, the conversion went on until the last child closed its output.
+- **VLM model search:** no longer looks in `/tmp/hf_test_model` or in directories relative to the working directory. Use `--model` or `GLEANN_DOCLING_MODEL` for a model elsewhere.
 
 ## [1.9.0] — 2026-12-14
 

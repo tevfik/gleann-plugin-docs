@@ -92,6 +92,8 @@ func scanTextCoverage() float64 {
 // make pdfimages print hundreds of megabytes. Variables so tests can lower them.
 var (
 	popplerTimeout   = 30 * time.Second
+	pdfTextTimeout   = 5 * time.Minute // the text layer of a whole document
+	renderTimeout    = 2 * time.Minute // one page image
 	imagesListLimit  = int64(4 << 20)
 	pageInfoLimit    = int64(1 << 20)
 	textBlocksLimit  = int64(32 << 20)
@@ -105,9 +107,15 @@ func popplerEnv() []string { return append(os.Environ(), "LC_ALL=C", "LANG=C") }
 // runLimited runs a command with a deadline and reads at most limit bytes of
 // its output; more kills it and is errPopplerOutput.
 func runLimited(ctx context.Context, limit int64, name string, args ...string) ([]byte, error) {
-	ctx, cancel := context.WithTimeout(ctx, popplerTimeout)
+	return runLimitedFor(ctx, popplerTimeout, limit, name, args...)
+}
+
+// runLimitedFor is runLimited with its own deadline.
+func runLimitedFor(ctx context.Context, timeout time.Duration, limit int64, name string, args ...string) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, name, args...)
+	cmd.WaitDelay = childWaitDelay
 	cmd.Env = popplerEnv()
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
@@ -231,6 +239,66 @@ func pdfImageCoverage(ctx context.Context, pdfPath string, n int) ([]float64, er
 		return nil, err
 	}
 	return parseImageCoverage(list, areas), nil
+}
+
+// renderPages is how many pages are rendered at once: their images are all on
+// disk until the last of them is read.
+const renderPages = 8
+
+// pdfPageCount is the number of pages pdfinfo reports, 0 when it is unknown.
+func pdfPageCount(ctx context.Context, pdfPath string) int {
+	info, err := runLimited(ctx, pageInfoLimit, "pdfinfo", pdfPath)
+	if err != nil {
+		return 0
+	}
+	for _, line := range strings.Split(string(info), "\n") {
+		if v, ok := strings.CutPrefix(line, "Pages:"); ok {
+			n, _ := strconv.Atoi(strings.TrimSpace(v))
+			return n
+		}
+	}
+	return 0
+}
+
+// checkRenderSize refuses pages (first..last, 1-based) whose image at dpi would
+// be over the pixel budget, before pdftoppm writes it: a 320-byte PDF with a
+// huge page makes a TIFF of more than a gigabyte. The largest box of a page
+// counts, since the crop box may hide a huge media box. Sizes that pdfinfo
+// cannot tell are left to the check of the finished image.
+func checkRenderSize(ctx context.Context, pdfPath string, first, last, dpi int) error {
+	info, err := runLimited(ctx, pageInfoLimit, "pdfinfo", "-box", "-f", strconv.Itoa(first), "-l", strconv.Itoa(last), pdfPath)
+	if err != nil {
+		return ctx.Err()
+	}
+	scale := float64(dpi) / 72
+	for _, line := range strings.Split(strings.ReplaceAll(string(info), "\r", ""), "\n") {
+		f := strings.Fields(line)
+		if len(f) < 6 || f[0] != "Page" {
+			continue
+		}
+		var w, h float64
+		var errs [4]error
+		switch {
+		case f[2] == "size:" && f[4] == "x": // Page N size: W x H pts
+			w, errs[0] = strconv.ParseFloat(f[3], 64)
+			h, errs[1] = strconv.ParseFloat(f[5], 64)
+		case strings.HasSuffix(f[2], "Box:") && len(f) >= 7: // Page N MediaBox: X1 Y1 X2 Y2
+			var v [4]float64
+			for i := range v {
+				v[i], errs[i] = strconv.ParseFloat(f[3+i], 64)
+			}
+			w, h = math.Abs(v[2]-v[0]), math.Abs(v[3]-v[1])
+		default:
+			continue
+		}
+		if errors.Join(errs[:]...) != nil {
+			continue
+		}
+		if w, h = math.Ceil(w*scale), math.Ceil(h*scale); w*h > float64(MaxPixels()) {
+			return fmt.Errorf("%w: page %s renders to %.0fx%.0f pixels at %d dpi (limit %d)", ErrImageTooLarge, f[1], w, h, dpi, MaxPixels())
+		}
+	}
+	return nil
 }
 
 // parsePageAreas reads "Page    1 size: 612 x 792 pts (letter)" lines of pdfinfo

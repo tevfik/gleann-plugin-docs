@@ -351,10 +351,3 @@ func cleanMarkdown(md string) string {
 
 	return strings.TrimSpace(strings.Join(result, "\n"))
 }
-
-func max(a, b int) int {
-	if a > b {
-		return a
-	}
-	return b
-}

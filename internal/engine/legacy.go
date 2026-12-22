@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -19,6 +20,10 @@ import (
 var legacyTarget = map[string]string{".doc": "docx", ".xls": "xlsx", ".ppt": "pptx"}
 
 const legacyTimeout = 180 * time.Second
+
+// childWaitDelay is how long a finished or killed child's output pipes may stay
+// open (held by a process it started) before the wait is given up.
+const childWaitDelay = 2 * time.Second
 
 func findSoffice() (string, error) {
 	if p := os.Getenv("GLEANN_SOFFICE"); p != "" {
@@ -59,7 +64,12 @@ func convertLegacyOffice(ctx context.Context, path string) (string, func(), erro
 	cmd := exec.CommandContext(ctx, soffice,
 		"-env:UserInstallation=file://"+filepath.Join(dir, "profile"),
 		"--headless", "--norestore", "--convert-to", target, "--outdir", dir, path)
-	if out, err := cmd.CombinedOutput(); err != nil {
+	// soffice is a wrapper that starts the real program, which keeps the output
+	// pipe open: killing the wrapper alone would neither stop the work nor end
+	// the wait.
+	killTree(cmd)
+	cmd.WaitDelay = childWaitDelay
+	if out, err := cmd.CombinedOutput(); err != nil && !errors.Is(err, exec.ErrWaitDelay) {
 		cleanup()
 		// Keep the cause in the chain: a kill by the deadline or a cancelled
 		// request carries the context error (504/503), an exit status stays an

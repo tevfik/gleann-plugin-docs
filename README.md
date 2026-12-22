@@ -126,7 +126,7 @@ Every route, `/health` included, requires a loopback `Host` (`localhost`, `127.0
 | Limit | Default | Override |
 |---|---|---|
 | upload size | 256 MB | |
-| image size (width x height) | 50 megapixels | `GLEANN_DOCS_MAX_PIXELS` |
+| image size (width x height), also of a rendered PDF page | 50 megapixels | `GLEANN_DOCS_MAX_PIXELS` |
 | zip members (docx, xlsx, pptx, epub, odt, ods, odp) | 10000 entries, 256 MiB per member, 1 GiB total, 200:1 expansion; the total also caps all zip data read during one conversion, so a member that is referenced many times is paid for each read (repeated slide, sheet and spine references are dropped; embedded pictures are read one at a time and count too); xlsx columns past XFD and rows past 1,048,576 are 422; tables wider than 16,384 columns are 422, and a table whose padded size would pass the Markdown cap is 413 before it is rendered | `GLEANN_DOCS_ZIP_MAX_ENTRIES`, `GLEANN_DOCS_ZIP_MAX_ENTRY_BYTES`, `GLEANN_DOCS_ZIP_MAX_TOTAL_BYTES` |
 | Markdown result | 64 MiB, enforced while the result is built (413 as soon as it is crossed) | `GLEANN_DOCS_MAX_MARKDOWN_BYTES` |
 

@@ -196,7 +196,11 @@ func main() {
 		}
 		defer eng.Close()
 
-		md, pages, err := eng.Convert(context.Background(), filePath)
+		// Ctrl-C ends the tools the conversion started as well (LibreOffice runs
+		// in a process group of its own, which the terminal does not signal).
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		md, pages, err := eng.Convert(ctx, filePath)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "Conversion failed: %v\n", err)
 			os.Exit(1)

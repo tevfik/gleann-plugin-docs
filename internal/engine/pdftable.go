@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"image"
 	"math"
-	"os/exec"
 	"sort"
 	"strconv"
 	"strings"
@@ -41,9 +40,7 @@ type bboxWord struct {
 // pdfPageBBox returns the text layer of one page with word positions.
 func pdfPageBBox(ctx context.Context, pdfPath string, page int) (bboxPage, error) {
 	p := strconv.Itoa(page)
-	cmd := exec.CommandContext(ctx, "pdftotext", "-bbox-layout", "-f", p, "-l", p, pdfPath, "-")
-	cmd.Env = popplerEnv()
-	out, err := cmd.Output()
+	out, err := runLimited(ctx, textBlocksLimit, "pdftotext", "-bbox-layout", "-f", p, "-l", p, pdfPath, "-")
 	if err != nil {
 		return bboxPage{}, err
 	}
