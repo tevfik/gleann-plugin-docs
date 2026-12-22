@@ -149,10 +149,6 @@ type docxTable struct {
 	pics    []string // pictures inside the table, placed after it
 }
 
-func parseDocumentXMLWithStyles(ob *outBudget, r io.Reader, styles map[string]int) (string, error) {
-	return parseDocumentXML(ob, r, styles, nil)
-}
-
 // parseDocumentXML converts word/document.xml to Markdown. Pictures whose
 // relationship id is in pics leave an image marker where they stand, so the
 // text read from them can be put back at that place (placeImageTexts).
@@ -164,6 +160,7 @@ func parseDocumentXML(ob *outBudget, r io.Reader, styles map[string]int, pics ma
 	var tbl *docxTable // outermost table; nested tables are flattened into the cell
 	var inT bool
 	prevWasList := false
+	var alt altContent
 
 	writeBlock := func(s string) {
 		if sb.Len() > 0 {
@@ -238,6 +235,11 @@ func parseDocumentXML(ob *outBudget, r io.Reader, styles map[string]int, pics ma
 
 		switch elem := token.(type) {
 		case xml.StartElement:
+			if skipped, err := alt.start(decoder, elem.Name.Local); err != nil {
+				return "", err
+			} else if skipped {
+				continue
+			}
 			switch elem.Name.Local {
 			case "tbl":
 				if tbl == nil {
@@ -308,6 +310,7 @@ func parseDocumentXML(ob *outBudget, r io.Reader, styles map[string]int, pics ma
 						}
 						if n, ok := pics[a.Value]; ok {
 							p.pics = append(p.pics, n)
+							alt.found()
 						}
 					}
 				}
@@ -318,6 +321,7 @@ func parseDocumentXML(ob *outBudget, r io.Reader, styles map[string]int, pics ma
 			}
 
 		case xml.EndElement:
+			alt.end(elem.Name.Local)
 			switch elem.Name.Local {
 			case "t":
 				inT = false
@@ -363,6 +367,7 @@ func parseDocumentXML(ob *outBudget, r io.Reader, styles map[string]int, pics ma
 			if inT {
 				if p := cur(); p != nil {
 					p.text.Write(elem)
+					alt.found()
 				}
 			}
 		}

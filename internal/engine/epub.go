@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
+	"net/url"
 	"path"
 	"path/filepath"
 	"sort"
@@ -78,24 +80,37 @@ func extractEPUB(ob *outBudget, filePath string) (string, int, error) {
 		fileMap[norm] = f
 	}
 
+	find := func(name string) *zip.File {
+		if zf, ok := fileMap[name]; ok {
+			return zf
+		}
+		for k, v := range fileMap {
+			if strings.EqualFold(k, name) {
+				return v
+			}
+		}
+		return nil
+	}
+
 	var chapters []string
 	validCount := 0
 	read := map[*zip.File]bool{}
 
 	for _, chPath := range chapterFiles {
 		norm := path.Clean(strings.ReplaceAll(chPath, "\\", "/"))
-		zf, ok := fileMap[norm]
-		if !ok {
-			// Try case-insensitive lookup
-			for k, v := range fileMap {
-				if strings.EqualFold(k, norm) {
-					zf = v
-					ok = true
-					break
-				}
+		zf := find(norm)
+		if zf == nil {
+			// The manifest holds URLs: "chapter%202.xhtml#start" is the file "chapter 2.xhtml".
+			ref, _, _ := strings.Cut(norm, "#")
+			if name, err := url.PathUnescape(ref); err == nil {
+				zf = find(path.Clean(name))
 			}
 		}
-		if !ok || read[zf] {
+		if zf == nil {
+			log.Printf("[docling-eif] %s: chapter %s is in the reading order but not in the file", filepath.Base(filePath), chPath)
+			continue
+		}
+		if read[zf] {
 			continue
 		}
 		read[zf] = true

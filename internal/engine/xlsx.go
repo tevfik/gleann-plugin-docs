@@ -3,7 +3,6 @@ package engine
 import (
 	"archive/zip"
 	"encoding/xml"
-	"errors"
 	"fmt"
 	"io"
 	"path"
@@ -34,10 +33,15 @@ func extractXLSX(ob *outBudget, filePath string) (string, int, error) {
 	var sharedStrings []string
 	if f := files["xl/sharedStrings.xml"]; f != nil {
 		var err error
+		// Half a table would put the wrong text, or a bare index, into cells.
 		sharedStrings, err = readSharedStrings(budget, f)
-		if errors.Is(err, ErrTooLarge) {
-			return "", 0, err
+		if err != nil {
+			return "", 0, fmt.Errorf("shared strings: %w", err)
 		}
+	}
+	formats, err := readCellFormats(budget, files["xl/styles.xml"], files["xl/workbook.xml"])
+	if err != nil {
+		return "", 0, fmt.Errorf("number formats: %w", err)
 	}
 
 	sheets := orderedSheets(budget, files)
@@ -47,11 +51,11 @@ func extractXLSX(ob *outBudget, filePath string) (string, int, error) {
 
 	sb := newMDBuilderOn(ob)
 	for i, sh := range sheets {
-		sheetMD, err := parseWorksheet(budget, ob, files[sh.path], sharedStrings)
-		if errors.Is(err, ErrTooLarge) || errors.Is(err, ErrCorruptInput) {
-			return "", 0, err
+		sheetMD, err := parseWorksheet(budget, ob, files[sh.path], sharedStrings, formats)
+		if err != nil { // a sheet that cannot be read must not go missing silently
+			return "", 0, fmt.Errorf("%s: %w", path.Base(sh.path), err)
 		}
-		if err != nil || strings.TrimSpace(sheetMD) == "" {
+		if strings.TrimSpace(sheetMD) == "" {
 			continue
 		}
 		name := sh.name
@@ -215,6 +219,69 @@ func readSharedStrings(budget *zipBudget, f *zip.File) ([]string, error) {
 	return list, nil
 }
 
+// readCellFormats reads the number formats of the cell styles, and from the
+// workbook whether its dates count from 1904. Missing parts mean no dates.
+func readCellFormats(budget *zipBudget, styles, workbook *zip.File) (*cellFormats, error) {
+	out := &cellFormats{formats: map[uint16]string{}}
+	each := func(f *zip.File, fn func(name string, start bool, attr func(string) string)) error {
+		if f == nil {
+			return nil
+		}
+		rc, err := openEntry(budget, f)
+		if err != nil {
+			return err
+		}
+		defer rc.Close()
+		dec := xml.NewDecoder(rc)
+		for {
+			tok, err := dec.Token()
+			if err == io.EOF {
+				return nil
+			}
+			if err != nil {
+				return err
+			}
+			switch e := tok.(type) {
+			case xml.StartElement:
+				fn(e.Name.Local, true, func(name string) string {
+					for _, a := range e.Attr {
+						if a.Name.Local == name {
+							return a.Value
+						}
+					}
+					return ""
+				})
+			case xml.EndElement:
+				fn(e.Name.Local, false, nil)
+			}
+		}
+	}
+	inCellXfs := false
+	if err := each(styles, func(name string, start bool, attr func(string) string) {
+		switch {
+		case name == "cellXfs":
+			inCellXfs = start
+		case !start:
+		case name == "numFmt":
+			if id, err := strconv.ParseUint(attr("numFmtId"), 10, 16); err == nil {
+				out.formats[uint16(id)] = attr("formatCode")
+			}
+		case name == "xf" && inCellXfs:
+			id, _ := strconv.ParseUint(attr("numFmtId"), 10, 16)
+			out.xfFormat = append(out.xfFormat, uint16(id))
+		}
+	}); err != nil {
+		return nil, err
+	}
+	err := each(workbook, func(name string, start bool, attr func(string) string) {
+		if start && name == "workbookPr" {
+			v := attr("date1904")
+			out.date1904 = v == "1" || v == "true"
+		}
+	})
+	return out, err
+}
+
 // Excel's limits: columns A..XFD and 1,048,576 rows. A reference beyond them
 // is not a real workbook, and honouring it would pad every row to that column.
 const (
@@ -245,7 +312,7 @@ func colIndex(ref string) int {
 	return n - 1
 }
 
-func parseWorksheet(budget *zipBudget, ob *outBudget, f *zip.File, sharedStrings []string) (string, error) {
+func parseWorksheet(budget *zipBudget, ob *outBudget, f *zip.File, sharedStrings []string, formats *cellFormats) (string, error) {
 	rc, err := openEntry(budget, f)
 	if err != nil {
 		return "", err
@@ -257,7 +324,7 @@ func parseWorksheet(budget *zipBudget, ob *outBudget, f *zip.File, sharedStrings
 	var currentRow []string
 	var currentVal strings.Builder
 	var cellType string
-	var cellCol int
+	var cellCol, cellStyle int
 	var inValue, inInline bool
 	nextCol := 0
 	// Cells may point at one large shared string again and again; count the
@@ -291,12 +358,15 @@ func parseWorksheet(budget *zipBudget, ob *outBudget, f *zip.File, sharedStrings
 				currentVal.Reset()
 				cellType = ""
 				cellCol = -1
+				cellStyle = 0
 				for _, attr := range elem.Attr {
 					switch attr.Name.Local {
 					case "t":
 						cellType = attr.Value
 					case "r":
 						cellCol = colIndex(attr.Value)
+					case "s":
+						cellStyle, _ = strconv.Atoi(attr.Value)
 					}
 				}
 				if cellCol < 0 {
@@ -320,8 +390,19 @@ func parseWorksheet(budget *zipBudget, ob *outBudget, f *zip.File, sharedStrings
 				val := strings.TrimSpace(currentVal.String())
 				switch cellType {
 				case "s":
-					if idx, err := strconv.Atoi(val); err == nil && idx >= 0 && idx < len(sharedStrings) {
+					if val != "" {
+						idx, err := strconv.Atoi(val)
+						if err != nil || idx < 0 || idx >= len(sharedStrings) {
+							return "", fmt.Errorf("%w: a cell uses shared string %q of %d", ErrCorruptInput, val, len(sharedStrings))
+						}
 						val = sharedStrings[idx]
+					}
+				case "", "n":
+					// Dates are numbers with a date format; anything else stays as stored.
+					if formats.isDate(cellStyle) {
+						if v, err := strconv.ParseFloat(val, 64); err == nil {
+							val = formats.number(cellStyle, v)
+						}
 					}
 				case "b":
 					if val == "1" {

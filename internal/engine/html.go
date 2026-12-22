@@ -1,7 +1,6 @@
 package engine
 
 import (
-	"bytes"
 	"errors"
 	"fmt"
 	"html"
@@ -23,7 +22,7 @@ func extractHTMLFile(ob *outBudget, filePath string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("read html file %s: %w", filepath.Base(filePath), err)
 	}
-	return extractHTML(ob, bytes.NewReader(data))
+	return extractHTML(ob, strings.NewReader(decodeText(data, htmlCharset(data))))
 }
 
 // ExtractHTML parses HTML from an io.Reader and converts it to Markdown.

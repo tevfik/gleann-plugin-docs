@@ -2,7 +2,9 @@ package engine
 
 import (
 	"archive/zip"
+	"compress/flate"
 	"context"
+	"encoding/xml"
 	"errors"
 	"fmt"
 	"image"
@@ -58,13 +60,16 @@ func classifyError(err error) error {
 		return fmt.Errorf("%w: %w", ErrBackendUnavailable, err)
 	}
 	var exitErr *exec.ExitError
+	var xmlErr *xml.SyntaxError
+	var flateErr flate.CorruptInputError
 	if errors.As(err, &exitErr) && exitErr.ExitCode() < 0 {
 		// A child killed by a signal (out of memory, a crash) is not damaged input.
 		return fmt.Errorf("%w: %w", ErrInternal, err)
 	}
 	switch {
-	case errors.Is(err, zip.ErrFormat), errors.Is(err, image.ErrFormat), errors.Is(err, io.ErrUnexpectedEOF),
-		errors.As(err, &exitErr):
+	case errors.Is(err, zip.ErrFormat), errors.Is(err, zip.ErrChecksum), errors.Is(err, zip.ErrAlgorithm),
+		errors.Is(err, image.ErrFormat), errors.Is(err, io.ErrUnexpectedEOF),
+		errors.As(err, &xmlErr), errors.As(err, &flateErr), errors.As(err, &exitErr):
 		return fmt.Errorf("%w: %w", ErrCorruptInput, err)
 	}
 	return err

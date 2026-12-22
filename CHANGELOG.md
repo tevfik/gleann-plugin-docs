@@ -9,6 +9,15 @@
 - **LibreOffice timeout:** the deadline ends LibreOffice and everything it started; before, the conversion went on until the last child closed its output.
 - **VLM model search:** no longer looks in `/tmp/hf_test_model` or in directories relative to the working directory. Use `--model` or `GLEANN_DOCLING_MODEL` for a model elsewhere.
 
+### Added
+- **Text files that are not UTF-8** (`.txt`, `.md`, `.csv`, `.html`): a byte order mark or, in HTML, the declared charset is followed; other files are read as Windows-1254, which also covers Western European text except Icelandic. `GLEANN_DOCS_TEXT_ENCODING` names another encoding. Before, letters outside ASCII were lost.
+
+### Fixed
+- **`.xlsx` dates** are written as ISO dates like those of `.xls`, no longer as serial numbers; durations (`[h]:mm`) are written as hours in both formats.
+- **Damaged Office files** (a broken shared-string table, sheet, slide or document XML) are answered with 422. They were converted without the broken part, or with the numbers of the strings in the cells.
+- **EPUB** chapters whose file name is escaped in the manifest (`chapter%202.xhtml`) are read; a chapter that is missing from the file is logged.
+- **Word text boxes** and other content stored in two variants (`mc:AlternateContent`) appear once, not twice.
+
 ## [1.9.0] — 2026-12-14
 
 ### Added

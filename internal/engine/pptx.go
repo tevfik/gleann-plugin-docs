@@ -3,7 +3,6 @@ package engine
 import (
 	"archive/zip"
 	"encoding/xml"
-	"errors"
 	"fmt"
 	"io"
 	"path"
@@ -44,22 +43,17 @@ func extractPPTX(ob *outBudget, filePath string) (string, int, error) {
 		slideNum := idx + 1
 		f := files[sp]
 		title, body, err := extractSlideContent(budget, ob, f)
-		if errors.Is(err, ErrTooLarge) || errors.Is(err, ErrCorruptInput) {
-			return "", 0, err
-		}
-		if err != nil {
-			continue
+		if err != nil { // a slide that cannot be read must not go missing silently
+			return "", 0, fmt.Errorf("%s: %w", path.Base(sp), err)
 		}
 
 		notes := ""
 		if nf := files[notesPathFor(budget, files, sp)]; nf != nil {
 			_, nb, err := extractSlideContent(budget, ob, nf)
-			if errors.Is(err, ErrTooLarge) || errors.Is(err, ErrCorruptInput) {
-				return "", 0, err
+			if err != nil {
+				return "", 0, fmt.Errorf("notes of %s: %w", path.Base(sp), err)
 			}
-			if err == nil {
-				notes = strings.TrimSpace(nb)
-			}
+			notes = strings.TrimSpace(nb)
 		}
 
 		body = strings.TrimSpace(body)
@@ -260,6 +254,7 @@ func extractSlideContent(budget *zipBudget, ob *outBudget, f *zip.File) (string,
 	var inText bool
 	var shapeKind string // placeholder type of the current shape
 	prevBullet := false
+	var alt altContent
 
 	write := func(s string) {
 		if body.Len() > 0 {
@@ -313,6 +308,11 @@ func extractSlideContent(budget *zipBudget, ob *outBudget, f *zip.File) (string,
 
 		switch elem := token.(type) {
 		case xml.StartElement:
+			if skipped, err := alt.start(decoder, elem.Name.Local); err != nil {
+				return "", "", err
+			} else if skipped {
+				continue
+			}
 			switch elem.Name.Local {
 			case "sp":
 				shapeKind = ""
@@ -355,6 +355,7 @@ func extractSlideContent(budget *zipBudget, ob *outBudget, f *zip.File) (string,
 				inText = true
 			}
 		case xml.EndElement:
+			alt.end(elem.Name.Local)
 			switch elem.Name.Local {
 			case "t":
 				inText = false
@@ -396,6 +397,7 @@ func extractSlideContent(budget *zipBudget, ob *outBudget, f *zip.File) (string,
 		case xml.CharData:
 			if inText && para != nil {
 				para.text.Write(elem)
+				alt.found()
 			}
 		}
 	}

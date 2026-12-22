@@ -363,10 +363,11 @@ func (e *EIFDoclingEngine) convert(ctx context.Context, filePath string) (string
 		if err != nil {
 			return "", 0, err
 		}
-		if err := ob.take(len(b)); err != nil {
+		text := decodeText(b, "")
+		if err := ob.take(len(text)); err != nil {
 			return "", 0, err
 		}
-		return string(b), 1, nil
+		return text, 1, nil
 	case ".odt", ".ods", ".odp", ".rtf":
 		md, err := convertAnyDoc(ctx, filePath)
 		if err != nil {

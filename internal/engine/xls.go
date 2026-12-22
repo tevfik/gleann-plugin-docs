@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math"
 	"os"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -112,11 +113,17 @@ type xlsSheetInfo struct {
 }
 
 type xlsBook struct {
-	sst      []string
-	xfFormat []uint16
-	formats  map[uint16]string
+	sst    []string
+	sheets []xlsSheetInfo
+	cellFormats
+}
+
+// cellFormats is what the number formats of a workbook (.xls or .xlsx) say
+// about its numeric cells.
+type cellFormats struct {
+	xfFormat []uint16          // cell format index -> number format id
+	formats  map[uint16]string // custom number formats
 	date1904 bool
-	sheets   []xlsSheetInfo
 }
 
 func parseBIFF8(ob *outBudget, stream []byte) (string, int, error) {
@@ -127,7 +134,7 @@ func parseBIFF8(ob *outBudget, stream []byte) (string, int, error) {
 	if v := binary.LittleEndian.Uint16(recs[0].body()); v != 0x0600 {
 		return "", 0, fmt.Errorf("xls: BIFF version 0x%04x not supported (only Excel 97-2003)", v)
 	}
-	bk := &xlsBook{formats: map[uint16]string{}}
+	bk := &xlsBook{cellFormats: cellFormats{formats: map[uint16]string{}}}
 	byOff := map[int]int{}
 	for i, r := range recs {
 		byOff[r.off] = i
@@ -345,8 +352,12 @@ func boolErr(val, isErr byte) string {
 }
 
 // number renders a numeric cell, as an ISO date when its number format is a date/time one.
-func (bk *xlsBook) number(xf int, v float64) string {
-	if xf < len(bk.xfFormat) && bk.isDateFormat(bk.xfFormat[xf]) && v >= 0 && v < 2958466 {
+func (bk *cellFormats) number(xf int, v float64) string {
+	if bk.isDate(xf) && v >= 0 && v < 2958466 {
+		if bk.isElapsed(bk.xfFormat[xf]) {
+			s := int64(math.Round(v * 86400))
+			return fmt.Sprintf("%d:%02d:%02d", s/3600, s/60%60, s%60)
+		}
 		base := time.Date(1899, 12, 30, 0, 0, 0, 0, time.UTC)
 		if bk.date1904 {
 			base = time.Date(1904, 1, 1, 0, 0, 0, 0, time.UTC)
@@ -363,7 +374,20 @@ func (bk *xlsBook) number(xf int, v float64) string {
 	return strconv.FormatFloat(v, 'f', -1, 64)
 }
 
-func (bk *xlsBook) isDateFormat(idx uint16) bool {
+// isDate reports whether the cell format xf shows a date or a time.
+func (bk *cellFormats) isDate(xf int) bool {
+	return xf >= 0 && xf < len(bk.xfFormat) && bk.isDateFormat(bk.xfFormat[xf])
+}
+
+var elapsedRe = regexp.MustCompile(`(?i)\[(h+|m+|s+)\]`)
+
+// isElapsed reports a format that counts hours past 24, such as [h]:mm: a
+// duration, not a point in time.
+func (bk *cellFormats) isElapsed(idx uint16) bool {
+	return idx == 46 || idx >= 164 && elapsedRe.MatchString(bk.formats[idx])
+}
+
+func (bk *cellFormats) isDateFormat(idx uint16) bool {
 	switch {
 	case idx >= 14 && idx <= 22, idx >= 27 && idx <= 36, idx >= 45 && idx <= 47, idx >= 50 && idx <= 58:
 		return true
