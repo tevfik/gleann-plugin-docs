@@ -16,6 +16,9 @@
 - **License:** the plugin is under the MIT License.
 - **Text files that are not UTF-8** (`.txt`, `.md`, `.csv`, `.html`): a byte order mark or, in HTML, the declared charset is followed; other files are read as Windows-1254, which also covers Western European text except Icelandic. `GLEANN_DOCS_TEXT_ENCODING` names another encoding. Before, letters outside ASCII were lost.
 
+### Changed
+- **CI:** branches and pull requests run one workflow (tests on amd64 and arm64, the release builds, staticcheck, govulncheck) instead of the same tests twice. The release workflow runs only for a `v*` tag, requires all of those jobs, and only its publishing job may write to the repository.
+
 ### Removed
 - The unused Python implementation in the repository root (`main.py`, `docling_backend.py`, `section_parser.py`, their tests and requirements). Nothing in the Go plugin or its build used it.
 

@@ -117,15 +117,6 @@ var footerBlock = func() string {
 	return strings.TrimSpace(b.String())
 }()
 
-func has(list []int, n int) bool {
-	for _, v := range list {
-		if v == n {
-			return true
-		}
-	}
-	return false
-}
-
 // blockCoverage is the text-block coverage of the first page of a generated PDF, from the real pdftotext.
 func blockCoverage(t *testing.T, pdf string) float64 {
 	t.Helper()

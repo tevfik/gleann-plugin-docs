@@ -1,196 +1,29 @@
 name: CI/CD Release
 
+# Publishes only for a pushed v* tag. A manual run builds and tests the same
+# binaries without publishing. Branches and pull requests are ci.yml's.
 on:
   push:
-    branches: [ "main", "lane/**" ]
     tags: [ "v*" ]
-  pull_request:
-    branches: [ "main" ]
   workflow_dispatch:
 
 permissions:
-  contents: write
-
-# Oldest glibc a Linux release asset may require (Ubuntu 22.04 = 2.35). Linux
-# build jobs run on ubuntu-22.04 runners and scripts/check-glibc-floor.sh fails
-# the job if any binary or bundled .so references a newer GLIBC_ version.
-env:
-  GLIBC_FLOOR: "2.35"
+  contents: read
 
 jobs:
-  test:
-    name: Unit & Integration Tests
-    runs-on: ubuntu-22.04
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          submodules: recursive
-
-      - name: Set up Go
-        uses: actions/setup-go@v5
-        with:
-          go-version-file: "go.mod"
-
-      - name: Install dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y cmake build-essential poppler-utils
-
-      - name: Build bitllm.c
-        run: |
-          cmake -B ext/bitllm.c/build -S ext/bitllm.c -DCMAKE_BUILD_TYPE=Release
-          cmake --build ext/bitllm.c/build --target bitllm_static -j$(nproc)
-
-      - name: Run Tests
-        run: go test -v -race -timeout 15m ./...
-
-  test-arm64:
-    name: Unit & Integration Tests (linux-arm64)
-    runs-on: ubuntu-22.04-arm
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          submodules: recursive
-
-      - name: Set up Go
-        uses: actions/setup-go@v5
-        with:
-          go-version-file: "go.mod"
-
-      - name: Install dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y cmake build-essential poppler-utils
-
-      - name: Build bitllm.c
-        run: |
-          cmake -B ext/bitllm.c/build -S ext/bitllm.c -DCMAKE_BUILD_TYPE=Release
-          cmake --build ext/bitllm.c/build --target bitllm_static -j$(nproc)
-
-      - name: Run Tests
-        run: go test -count=1 -timeout 10m ./...
-
-  build-linux-amd64:
-    name: Build Linux AMD64
-    needs: test
-    runs-on: ubuntu-22.04
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          submodules: recursive
-
-      - name: Set up Go
-        uses: actions/setup-go@v5
-        with:
-          go-version-file: "go.mod"
-
-      - name: Build bitllm.c
-        run: |
-          cmake -B ext/bitllm.c/build -S ext/bitllm.c -DCMAKE_BUILD_TYPE=Release
-          cmake --build ext/bitllm.c/build --target bitllm_static -j$(nproc)
-
-      - name: Build Binary
-        run: |
-          mkdir -p dist
-          CGO_ENABLED=1 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags "-s -w -X github.com/tevfik/gleann-plugin-docs/internal/httpserver.PluginVersion=${GITHUB_REF_NAME#v}" \
-            -o dist/gleann-plugin-docs-linux-amd64 ./cmd/gleann-plugin-docs
-          cd dist
-          tar -czf gleann-plugin-docs-linux-amd64.tar.gz gleann-plugin-docs-linux-amd64
-
-      - name: Check glibc floor and smoke test
-        run: |
-          scripts/check-glibc-floor.sh "$GLIBC_FLOOR" dist/gleann-plugin-docs-linux-amd64
-          HOME="$RUNNER_TEMP/smoke-home" dist/gleann-plugin-docs-linux-amd64 --version
-
-      - name: Upload Artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: gleann-plugin-docs-linux-amd64
-          path: dist/*
-
-  build-linux-arm64:
-    name: Build Linux ARM64
-    needs: [test, test-arm64]
-    runs-on: ubuntu-22.04
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          submodules: recursive
-
-      - name: Set up Go
-        uses: actions/setup-go@v5
-        with:
-          go-version-file: "go.mod"
-
-      - name: Install cross-compiler
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y gcc-aarch64-linux-gnu g++-aarch64-linux-gnu libgomp1-arm64-cross cmake
-
-      - name: Cross-compile bitllm.c for ARM64
-        run: |
-          cmake -B ext/bitllm.c/build -S ext/bitllm.c \
-            -DCMAKE_C_COMPILER=aarch64-linux-gnu-gcc \
-            -DCMAKE_SYSTEM_NAME=Linux \
-            -DCMAKE_SYSTEM_PROCESSOR=aarch64 \
-            -DCMAKE_BUILD_TYPE=Release
-          cmake --build ext/bitllm.c/build --target bitllm_static -j$(nproc)
-
-      - name: Build Binary for Linux ARM64
-        run: |
-          mkdir -p dist
-          CC=aarch64-linux-gnu-gcc CGO_ENABLED=1 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags "-s -w -X github.com/tevfik/gleann-plugin-docs/internal/httpserver.PluginVersion=${GITHUB_REF_NAME#v}" \
-            -o dist/gleann-plugin-docs-linux-arm64 ./cmd/gleann-plugin-docs
-          cd dist
-          tar -czf gleann-plugin-docs-linux-arm64.tar.gz gleann-plugin-docs-linux-arm64
-
-      - name: Check glibc floor
-        run: scripts/check-glibc-floor.sh "$GLIBC_FLOOR" dist/gleann-plugin-docs-linux-arm64
-
-      - name: Upload Artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: gleann-plugin-docs-linux-arm64
-          path: dist/*
-
-  build-darwin-arm64:
-    name: Build macOS ARM64 (Apple Silicon)
-    needs: test
-    runs-on: macos-latest
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          submodules: recursive
-
-      - name: Set up Go
-        uses: actions/setup-go@v5
-        with:
-          go-version-file: "go.mod"
-
-      - name: Build bitllm.c natively on macOS ARM64
-        run: |
-          cmake -B ext/bitllm.c/build -S ext/bitllm.c -DCMAKE_BUILD_TYPE=Release
-          cmake --build ext/bitllm.c/build --target bitllm_static -j$(sysctl -n hw.ncpu)
-
-      - name: Build Binary for macOS ARM64
-        run: |
-          mkdir -p dist
-          CGO_ENABLED=1 GOOS=darwin GOARCH=arm64 go build -trimpath -ldflags "-s -w -X github.com/tevfik/gleann-plugin-docs/internal/httpserver.PluginVersion=${GITHUB_REF_NAME#v}" \
-            -o dist/gleann-plugin-docs-darwin-arm64 ./cmd/gleann-plugin-docs
-          cd dist
-          tar -czf gleann-plugin-docs-darwin-arm64.tar.gz gleann-plugin-docs-darwin-arm64
-
-      - name: Upload Artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: gleann-plugin-docs-darwin-arm64
-          path: dist/*
+  checks:
+    name: Checks
+    uses: ./.github/workflows/ci.yml
+    with:
+      upload-artifacts: true
 
   release:
     name: Create GitHub Release
-    if: startsWith(github.ref, 'refs/tags/v')
-    needs: [build-linux-amd64, build-linux-arm64, build-darwin-arm64]
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: checks
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v4
 
