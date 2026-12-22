@@ -226,6 +226,9 @@ jobs:
 
   build-darwin-arm64:
     name: Build macOS ARM64 (Apple Silicon)
+    # Only for a release or on request: hosted macOS runners are often not
+    # available for hours, which kept green branches from being merged.
+    if: ${{ inputs.upload-artifacts || github.event_name == 'workflow_dispatch' }}
     needs: test
     runs-on: macos-latest
     timeout-minutes: 30
