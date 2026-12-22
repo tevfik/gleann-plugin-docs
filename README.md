@@ -445,3 +445,8 @@ make download-doc-models
 make test-all
 ```
 
+---
+
+## License
+
+The code of this plugin is under the [MIT License](LICENSE). The models, tools and libraries it downloads, links or calls keep their own licences: `bitllm.c`, the default Layout + PP-OCR models and Tesseract are Apache-2.0, ONNX Runtime is MIT, and the optional Indra OCR weights are under Datalab's modified OpenRAIL-M license, which has commercial limits (see [ONNX_BACKEND.md](ONNX_BACKEND.md)).

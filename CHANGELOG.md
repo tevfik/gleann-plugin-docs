@@ -10,6 +10,7 @@
 - **VLM model search:** no longer looks in `/tmp/hf_test_model` or in directories relative to the working directory. Use `--model` or `GLEANN_DOCLING_MODEL` for a model elsewhere.
 
 ### Added
+- **License:** the plugin is under the MIT License.
 - **Text files that are not UTF-8** (`.txt`, `.md`, `.csv`, `.html`): a byte order mark or, in HTML, the declared charset is followed; other files are read as Windows-1254, which also covers Western European text except Icelandic. `GLEANN_DOCS_TEXT_ENCODING` names another encoding. Before, letters outside ASCII were lost.
 
 ### Fixed
