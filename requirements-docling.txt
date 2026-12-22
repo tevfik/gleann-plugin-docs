@@ -1,2 +1,0 @@
--r requirements.txt
-docling>=2.30.0

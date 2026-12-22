@@ -16,6 +16,9 @@
 - **License:** the plugin is under the MIT License.
 - **Text files that are not UTF-8** (`.txt`, `.md`, `.csv`, `.html`): a byte order mark or, in HTML, the declared charset is followed; other files are read as Windows-1254, which also covers Western European text except Icelandic. `GLEANN_DOCS_TEXT_ENCODING` names another encoding. Before, letters outside ASCII were lost.
 
+### Removed
+- The unused Python implementation in the repository root (`main.py`, `docling_backend.py`, `section_parser.py`, their tests and requirements). Nothing in the Go plugin or its build used it.
+
 ### Fixed
 - **`.xlsx` dates** are written as ISO dates like those of `.xls`, no longer as serial numbers; durations (`[h]:mm`) are written as hours in both formats.
 - **Damaged Office files** (a broken shared-string table, sheet, slide or document XML) are answered with 422. They were converted without the broken part, or with the numbers of the strings in the cells.

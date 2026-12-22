@@ -49,7 +49,7 @@ type headingInfo struct {
 	title   string
 }
 
-// ParseDocument parses Markdown into graph-ready nodes and edges matching section_parser.py.
+// ParseDocument parses Markdown into graph-ready nodes and edges.
 func ParseDocument(markdown, sourcePath, docFormat string, pageCount int) *PluginResult {
 	markdown = LinkifyURLs(markdown)
 	lines := strings.Split(markdown, "\n")

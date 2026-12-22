@@ -82,7 +82,7 @@ gleann-plugin-docs update           # download, verify against checksums.txt, re
 gleann plugin update docs           # the same, driven from gleann
 ```
 
-A release that publishes no checksum for this platform is refused. Restart gleann (or `--serve`) afterwards; `update` reports missing OCR files and
+A release that publishes no checksum for this platform is refused. Restart gleann (or `--serve`) afterwards. `gleann-plugin-docs models list` shows missing OCR files and
 `gleann-plugin-docs models download` fetches them.
 
 ## Usage
@@ -170,13 +170,15 @@ Temporary files live in `<temp dir>/gleann-plugin-docs-<uid>/<port>/` (the user 
 Returns the plugin status and which backends are really usable, for example `{"status": "ok", "plugin": "gleann-plugin-docs", "backends": {"docling-vlm": false, "onnx-docparser": true, "pdftotext": true, "pdftoppm": true, "libreoffice": false, "anydoc": false}, "missing": [".doc", ".odt", ".ods", ".odp", ".rtf", ".ppt"]}`. `missing` lists the formats that fail for want of a backend. `pid`, `busy` (conversions running now), `served` and `failed` (conversions since the start) show a long-running plugin's state. The status stays `ok` while the process runs. `/health` only reports state: it does not wait for a model run in progress (the VLM then counts as usable). When a remote inference server is configured (see below) `backends` also has `"remote-inference"` and the answer gains an `inference` object (`ready`, the `stages` and whether each runs `local` or `remote`, `wire`, `reason` while not ready, `checked_s_ago`, `table_failures`, and `status`, `stage_state` and `remote` (`ready`, `not_probed` or the kind of the outage, from the readiness probe), `fallback`: `local` or `error`, and with `local` `fallback_ready` and, while not ready, `fallback_missing` with the file names, see `infer_fallback`); it never shows the address, the key, a directory or anything the server said.
 
 ### `GET /info`
-Returns plugin capabilities and supported extensions:
+Returns the version, the protocol version, the supported extensions and where the settings form is:
 ```json
 {
   "name": "gleann-plugin-docs",
-  "version": "2.0.0",
+  "version": "1.9.0",
+  "schema_version": 2,
   "extensions": [".pdf", ".docx", ".doc", ".xlsx", ".xls", ".pptx", ".ppt", ".epub", ".html", ".htm", ".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp", ".webp", ".odt", ".ods", ".odp", ".rtf", ".csv", ".txt", ".md"],
-  "capabilities": ["document_extraction", "table_detection", "ocr"]
+  "capabilities": ["document-extraction"],
+  "settings": {"path": "/settings", "schema_version": 2}
 }
 ```
 
@@ -202,6 +204,20 @@ curl -F "file=@/path/to/report.pdf" http://localhost:<port>/convert
   ]
 }
 ```
+
+---
+
+## Granite VLM settings
+
+Environment variables for the vision-language model, next to `GLEANN_DOCLING_VLM` and `GLEANN_DOCLING_VLM_MAX_PAGES` (see above):
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `GLEANN_DOCLING_MODEL` | empty | path of the `.eifm` model file; `tokenizer.bin` is looked up next to it |
+| `GLEANN_DOCLING_MODELS` | `~/.gleann/models/granite-docling` | directory `models download --vlm` writes to; for another directory, point `GLEANN_DOCLING_MODEL` at the file in it as well |
+| `GLEANN_DOCLING_THREADS` | half the CPUs, minimum 4 | threads of a model run; `OMP_NUM_THREADS` applies when this is not set |
+| `GLEANN_DOCLING_FORCE_VLM` | off | `1` reads every PDF page with the VLM, also pages that have a text layer (slow) |
+| `GLEANN_DOCLING_REP_PENALTY` | 1.0 | repetition penalty of the decoder |
 
 ---
 
