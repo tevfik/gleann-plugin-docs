@@ -10,6 +10,7 @@
 - **VLM model search:** no longer looks in `/tmp/hf_test_model` or in directories relative to the working directory. Use `--model` or `GLEANN_DOCLING_MODEL` for a model elsewhere.
 - **Web pages of other sites** can no longer start conversions on a plugin that runs without a token: a `POST` or `PUT` with a foreign `Origin` or `Sec-Fetch-Site: cross-site` is 403. gleann and command-line clients send neither.
 - **`update`** refuses a release without a checksum for this platform (before, it installed the binary with a warning) and archives over 256 MB.
+- **Damaged GGUF model files** are refused (bitllm.c 3290fe2); a truncated or wrong file could crash the plugin.
 - **Model downloads** stop at the published size, and the Granite VLM files come from a fixed revision like the other models.
 
 ### Added
