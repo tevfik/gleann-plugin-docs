@@ -82,7 +82,7 @@ gleann-plugin-docs update           # download, verify against checksums.txt, re
 gleann plugin update docs           # the same, driven from gleann
 ```
 
-Restart gleann (or `--serve`) afterwards; `update` reports missing OCR files and
+A release that publishes no checksum for this platform is refused. Restart gleann (or `--serve`) afterwards; `update` reports missing OCR files and
 `gleann-plugin-docs models download` fetches them.
 
 ## Usage

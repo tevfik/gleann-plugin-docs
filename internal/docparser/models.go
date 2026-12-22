@@ -31,6 +31,7 @@ const (
 	layoutRev = "96930e0f99f6792df4ead2e2d8cadbc73f993573" // Desperado-JT/RapidLayout-PP-Structure
 	ocrRev    = "1cfba2e90fc938db55889873735088de210cc173" // SWHL/RapidOCR
 	latinRev  = "7b02d0a30a07ba2b92ad1ff5a8941ae2c633de65" // monkt/paddleocr-onnx
+	vlmRev    = "f66462f6bdf6f336e875fe779393809dac3257f2" // tevfikk/granite-docling-258M-bitnet
 	detV5Rev  = "e6f4fa85f00e168c862bc462aebca69eef9b3d3d" // PaddlePaddle/PP-OCRv5_mobile_det_onnx
 )
 
@@ -146,7 +147,7 @@ var (
 	VLMModel = ModelSpec{
 		Name:   "vlm",
 		File:   "granite_docling_bitnet_dense.eifm",
-		URL:    "https://huggingface.co/tevfikk/granite-docling-258M-bitnet/resolve/main/granite_docling_bitnet_dense.eifm",
+		URL:    "https://huggingface.co/tevfikk/granite-docling-258M-bitnet/resolve/" + vlmRev + "/granite_docling_bitnet_dense.eifm",
 		SHA256: "0c63088453124aae2d8b8d4203265b278f932aa17aa1039c80a3aa213c0b84c9",
 		Size:   263676400,
 	}
@@ -154,7 +155,7 @@ var (
 	VLMTokenizer = ModelSpec{
 		Name:   "vlm_tok",
 		File:   "tokenizer.bin",
-		URL:    "https://huggingface.co/tevfikk/granite-docling-258M-bitnet/resolve/main/tokenizer.bin",
+		URL:    "https://huggingface.co/tevfikk/granite-docling-258M-bitnet/resolve/" + vlmRev + "/tokenizer.bin",
 		SHA256: "da9899cd5e597030102000e918482ace9ad80d31d7fb9d1943863eb4a1af1df9",
 		Size:   1521105,
 	}
@@ -254,10 +255,19 @@ func DownloadModel(ctx context.Context, client *http.Client, dir string, m Model
 	tmpName := tmp.Name()
 	defer os.Remove(tmpName) // no-op after a successful rename
 
+	body := io.Reader(resp.Body)
+	if m.Size > 0 { // never write more than one byte too many to the disk
+		body = io.LimitReader(body, m.Size+1)
+	}
 	h := sha256.New()
-	if _, err := io.Copy(io.MultiWriter(tmp, h), resp.Body); err != nil {
+	n, err := io.Copy(io.MultiWriter(tmp, h), body)
+	if err != nil {
 		tmp.Close()
 		return false, fmt.Errorf("downloading %s: %w", m.File, err)
+	}
+	if m.Size > 0 && n > m.Size {
+		tmp.Close()
+		return false, fmt.Errorf("downloading %s: the server sends more than the %d bytes it should have; refusing to install it", m.File, m.Size)
 	}
 	if err := tmp.Close(); err != nil {
 		return false, err

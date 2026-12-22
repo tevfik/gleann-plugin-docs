@@ -45,13 +45,9 @@ func runUpdate(args []string) int {
 		fmt.Fprintf(os.Stderr, "update: %v\n", err)
 		return 1
 	}
-	verified, err := selfupdate.Install(ctx, rel, "gleann-plugin-docs", dest)
-	if err != nil {
+	if err := selfupdate.Install(ctx, rel, "gleann-plugin-docs", dest); err != nil {
 		fmt.Fprintf(os.Stderr, "update: %v\n", err)
 		return 1
-	}
-	if !verified {
-		fmt.Fprintln(os.Stderr, "warning: no checksum published for this release; archive not verified")
 	}
 	fmt.Printf("updated to %s. Restart gleann (or --serve) to use it.\n", rel.Tag)
 	return 0

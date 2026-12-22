@@ -9,6 +9,8 @@
 - **LibreOffice timeout:** the deadline ends LibreOffice and everything it started; before, the conversion went on until the last child closed its output.
 - **VLM model search:** no longer looks in `/tmp/hf_test_model` or in directories relative to the working directory. Use `--model` or `GLEANN_DOCLING_MODEL` for a model elsewhere.
 - **Web pages of other sites** can no longer start conversions on a plugin that runs without a token: a `POST` or `PUT` with a foreign `Origin` or `Sec-Fetch-Site: cross-site` is 403. gleann and command-line clients send neither.
+- **`update`** refuses a release without a checksum for this platform (before, it installed the binary with a warning) and archives over 256 MB.
+- **Model downloads** stop at the published size, and the Granite VLM files come from a fixed revision like the other models.
 
 ### Added
 - **License:** the plugin is under the MIT License.
@@ -20,6 +22,7 @@
 - **EPUB** chapters whose file name is escaped in the manifest (`chapter%202.xhtml`) are read; a chapter that is missing from the file is logged.
 - **Word text boxes** and other content stored in two variants (`mc:AlternateContent`) appear once, not twice.
 - **`--idle-unload`** also works when the last conversions end at the same moment, and no longer locks up the server on the next conversion with `GLEANN_DOCLING_ONNX_DEEP=1`.
+- **`install` and `uninstall`** keep everything else in `~/.gleann/plugins.json`: `install` dropped the tokens and unknown fields of all plugins, and replaced a file it could not parse with a new one. Such a file is now an error. The file is replaced in one step, is readable by the user only (0600), and may be a symbolic link.
 
 ## [1.9.0] — 2026-12-14
 

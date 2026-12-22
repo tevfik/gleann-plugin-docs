@@ -41,6 +41,12 @@ type Release struct {
 	Assets []Asset `json:"assets"`
 }
 
+// Upper limits for what a release may send; the archive is about 20 MB.
+var (
+	maxArchive = int64(256 << 20)
+	maxSums    = int64(1 << 20)
+)
+
 var client = &http.Client{Timeout: 10 * time.Minute}
 
 func get(ctx context.Context, url string) (*http.Response, error) {
@@ -127,60 +133,65 @@ func expectedSum(ctx context.Context, rel *Release, asset string) (string, error
 			return "", err
 		}
 		defer resp.Body.Close()
-		sc := bufio.NewScanner(resp.Body)
+		sc := bufio.NewScanner(io.LimitReader(resp.Body, maxSums))
 		for sc.Scan() {
 			f := strings.Fields(sc.Text())
 			if len(f) >= 2 && strings.TrimPrefix(f[1], "*") == asset {
 				return strings.ToLower(f[0]), nil
 			}
 		}
+		if err := sc.Err(); err != nil {
+			return "", err
+		}
 	}
-	return "", nil
+	return "", fmt.Errorf("release %s publishes none for %s; not installing an unverified binary", rel.Tag, asset)
 }
 
 // Install downloads the release asset for this platform, verifies it against
-// the published checksums (when there are any) and replaces dest with it. The
-// old file is restored on failure. verified reports a checksum match.
-func Install(ctx context.Context, rel *Release, binary, dest string) (verified bool, err error) {
+// the published checksum and replaces dest with it. A release without a checksum
+// for the asset is refused. The old file is restored on failure.
+func Install(ctx context.Context, rel *Release, binary, dest string) error {
 	asset, err := pickAsset(rel, binary)
 	if err != nil {
-		return false, err
+		return err
+	}
+	want, err := expectedSum(ctx, rel, asset.Name)
+	if err != nil {
+		return fmt.Errorf("checksums: %w", err)
 	}
 	resp, err := get(ctx, asset.URL)
 	if err != nil {
-		return false, err
+		return err
 	}
 	defer resp.Body.Close()
-	data, err := io.ReadAll(resp.Body)
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxArchive+1))
 	if err != nil {
-		return false, err
+		return err
 	}
-	if want, err := expectedSum(ctx, rel, asset.Name); err != nil {
-		return false, fmt.Errorf("checksums: %w", err)
-	} else if want != "" {
-		h := sha256.Sum256(data)
-		if got := hex.EncodeToString(h[:]); got != want {
-			return false, fmt.Errorf("checksum mismatch for %s: got %s, want %s", asset.Name, got, want)
-		}
-		verified = true
+	if int64(len(data)) > maxArchive {
+		return fmt.Errorf("%s is larger than %d MB", asset.Name, maxArchive>>20)
+	}
+	h := sha256.Sum256(data)
+	if got := hex.EncodeToString(h[:]); got != want {
+		return fmt.Errorf("checksum mismatch for %s: got %s, want %s", asset.Name, got, want)
 	}
 
 	tmp := filepath.Join(filepath.Dir(dest), "."+filepath.Base(dest)+".new")
 	defer os.Remove(tmp)
 	if err := extract(data, binary, tmp); err != nil {
-		return false, err
+		return err
 	}
 	old := dest + ".old"
 	_ = os.Remove(old)
 	if err := os.Rename(dest, old); err != nil {
-		return false, fmt.Errorf("move old binary aside: %w", err)
+		return fmt.Errorf("move old binary aside: %w", err)
 	}
 	if err := os.Rename(tmp, dest); err != nil {
 		_ = os.Rename(old, dest)
-		return false, fmt.Errorf("install new binary: %w", err)
+		return fmt.Errorf("install new binary: %w", err)
 	}
 	_ = os.Remove(old)
-	return verified, nil
+	return nil
 }
 
 func extract(archive []byte, binary, dest string) error {

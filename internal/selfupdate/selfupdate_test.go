@@ -59,7 +59,13 @@ func release(t *testing.T, content, sumOverride string) {
 			asset, srv.URL+"/a", srv.URL+"/c")
 	})
 	mux.HandleFunc("/a", func(w http.ResponseWriter, r *http.Request) { w.Write(buf.Bytes()) })
-	mux.HandleFunc("/c", func(w http.ResponseWriter, r *http.Request) { fmt.Fprintf(w, "%s  %s\n", hash, asset) })
+	mux.HandleFunc("/c", func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.RawQuery == "other" {
+			fmt.Fprintf(w, "%s  another-file.tar.gz\n", hash)
+			return
+		}
+		fmt.Fprintf(w, "%s  %s\n", hash, asset)
+	})
 	t.Setenv("GLEANN_GITHUB_API", srv.URL)
 }
 
@@ -71,9 +77,8 @@ func TestInstallReplacesBinaryAfterChecksum(t *testing.T) {
 	if err != nil || rel.Tag != "v1.4.0" {
 		t.Fatalf("latest: %v %v", rel, err)
 	}
-	ok, err := Install(context.Background(), rel, "gleann-plugin-docs", dest)
-	if err != nil || !ok {
-		t.Fatalf("install: verified=%v err=%v", ok, err)
+	if err := Install(context.Background(), rel, "gleann-plugin-docs", dest); err != nil {
+		t.Fatalf("install: %v", err)
 	}
 	if b, _ := os.ReadFile(dest); string(b) != "NEW" {
 		t.Fatalf("dest = %q", b)
@@ -86,7 +91,7 @@ func TestInstallKeepsOldBinaryOnChecksumMismatch(t *testing.T) {
 	dest := filepath.Join(dir, "gleann-plugin-docs")
 	os.WriteFile(dest, []byte("OLD"), 0o755)
 	rel, _ := Latest(context.Background(), "tevfik", "gleann-plugin-docs")
-	if _, err := Install(context.Background(), rel, "gleann-plugin-docs", dest); err == nil || !strings.Contains(err.Error(), "checksum mismatch") {
+	if err := Install(context.Background(), rel, "gleann-plugin-docs", dest); err == nil || !strings.Contains(err.Error(), "checksum mismatch") {
 		t.Fatalf("err = %v", err)
 	}
 	if b, _ := os.ReadFile(dest); string(b) != "OLD" {
@@ -94,5 +99,36 @@ func TestInstallKeepsOldBinaryOnChecksumMismatch(t *testing.T) {
 	}
 	if es, _ := os.ReadDir(dir); len(es) != 1 {
 		t.Errorf("leftover files: %v", es)
+	}
+}
+
+func TestInstallRefusesWhatItCannotCheck(t *testing.T) {
+	for name, tc := range map[string]struct {
+		change func(*Release)
+		limit  int64
+		want   string
+	}{
+		"no checksum file": {func(r *Release) { r.Assets = r.Assets[:1] }, maxArchive, "unverified"},
+		"asset not listed": {func(r *Release) { r.Assets[1].URL += "?other" }, maxArchive, "unverified"},
+		"archive too big":  {func(*Release) {}, 10, "larger than"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			release(t, "NEW", "")
+			defer func(n int64) { maxArchive = n }(maxArchive)
+			maxArchive = tc.limit
+			dest := filepath.Join(t.TempDir(), "gleann-plugin-docs")
+			os.WriteFile(dest, []byte("OLD"), 0o755)
+			rel, err := Latest(context.Background(), "tevfik", "gleann-plugin-docs")
+			if err != nil {
+				t.Fatal(err)
+			}
+			tc.change(rel)
+			if err := Install(context.Background(), rel, "gleann-plugin-docs", dest); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("err = %v, want %q", err, tc.want)
+			}
+			if b, _ := os.ReadFile(dest); string(b) != "OLD" {
+				t.Errorf("dest = %q", b)
+			}
+		})
 	}
 }

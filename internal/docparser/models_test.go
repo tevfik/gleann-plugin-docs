@@ -21,11 +21,18 @@ func specFor(payload []byte, url string) ModelSpec {
 func TestDownloadModel(t *testing.T) {
 	payload := []byte(strings.Repeat("model-bytes-", 1000))
 	var hits atomic.Int32
+	var endless atomic.Int64
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		hits.Add(1)
 		switch r.URL.Path {
 		case "/ok":
 			w.Write(payload)
+		case "/endless": // up to 256 MB, unless the client hangs up
+			for chunk := make([]byte, 1<<20); endless.Load() < 256<<20; endless.Add(1 << 20) {
+				if _, err := w.Write(chunk); err != nil {
+					return
+				}
+			}
 		case "/tampered":
 			w.Write([]byte("something else entirely"))
 		default:
@@ -85,6 +92,21 @@ func TestDownloadModel(t *testing.T) {
 		}
 	})
 
+	t.Run("an endless answer is cut off", func(t *testing.T) {
+		dir := t.TempDir()
+		m := specFor(payload, srv.URL+"/endless")
+		_, err := DownloadModel(context.Background(), nil, dir, m)
+		if err == nil || !strings.Contains(err.Error(), "more than") {
+			t.Fatalf("err = %v", err)
+		}
+		if n := endless.Load(); n > 64<<20 {
+			t.Errorf("read %d bytes of a %d byte model", n, m.Size)
+		}
+		if entries, _ := os.ReadDir(dir); len(entries) != 0 {
+			t.Errorf("left behind: %v", entries)
+		}
+	})
+
 	t.Run("HTTP errors are reported", func(t *testing.T) {
 		m := specFor(payload, srv.URL+"/missing")
 		if _, err := DownloadModel(context.Background(), nil, t.TempDir(), m); err == nil || !strings.Contains(err.Error(), "404") {
@@ -122,9 +144,13 @@ func TestEnsureModelsReportsProgress(t *testing.T) {
 }
 
 func TestModelRegistryIsConsistent(t *testing.T) {
-	for _, p := range []OCRProfile{ProfileLatin, ProfileChinese} {
+	for _, p := range []OCRProfile{ProfileLatin, ProfileChinese, {Name: "vlm"}} {
 		files := map[string]bool{}
-		for _, m := range DefaultModels(p) {
+		specs := DefaultModels(p)
+		if p.Name == "vlm" {
+			specs = VLMModels()
+		}
+		for _, m := range specs {
 			if len(m.SHA256) != 64 || !strings.HasPrefix(m.URL, "https://") || m.File == "" || m.Size <= 0 {
 				t.Errorf("%s/%s: incomplete spec %+v", p.Name, m.Name, m)
 			}
