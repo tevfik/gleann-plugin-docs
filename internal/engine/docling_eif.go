@@ -304,7 +304,7 @@ func (e *EIFDoclingEngine) EnsureReady() {
 	defer e.mu.Unlock()
 	if e.hybridUnloaded && e.hybrid == nil {
 		e.hybridUnloaded = false
-		e.initHybrid()
+		e.initHybridWith(e.vlmUsableLocked)
 	}
 }
 

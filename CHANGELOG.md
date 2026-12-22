@@ -8,6 +8,7 @@
 - **Huge PDF pages:** page sizes are checked before `pdftoppm` runs (a 320-byte PDF could write a TIFF over 1 GB); such a page is 413. Documents that are read as images are rendered 8 pages at a time, and every poppler call has a time and an output limit.
 - **LibreOffice timeout:** the deadline ends LibreOffice and everything it started; before, the conversion went on until the last child closed its output.
 - **VLM model search:** no longer looks in `/tmp/hf_test_model` or in directories relative to the working directory. Use `--model` or `GLEANN_DOCLING_MODEL` for a model elsewhere.
+- **Web pages of other sites** can no longer start conversions on a plugin that runs without a token: a `POST` or `PUT` with a foreign `Origin` or `Sec-Fetch-Site: cross-site` is 403. gleann and command-line clients send neither.
 
 ### Added
 - **License:** the plugin is under the MIT License.
@@ -18,6 +19,7 @@
 - **Damaged Office files** (a broken shared-string table, sheet, slide or document XML) are answered with 422. They were converted without the broken part, or with the numbers of the strings in the cells.
 - **EPUB** chapters whose file name is escaped in the manifest (`chapter%202.xhtml`) are read; a chapter that is missing from the file is logged.
 - **Word text boxes** and other content stored in two variants (`mc:AlternateContent`) appear once, not twice.
+- **`--idle-unload`** also works when the last conversions end at the same moment, and no longer locks up the server on the next conversion with `GLEANN_DOCLING_ONNX_DEEP=1`.
 
 ## [1.9.0] — 2026-12-14
 

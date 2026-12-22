@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/tevfik/gleann-plugin-docs/internal/docparser"
 	"github.com/tevfik/gleann-plugin-docs/internal/indra"
@@ -361,5 +362,26 @@ func TestPreferIndraInAutoPredicate(t *testing.T) {
 	t.Setenv(envEngine, "tesseract")
 	if preferIndraInAuto() {
 		t.Fatal("preferIndraInAuto true when engine=tesseract")
+	}
+}
+
+// EnsureReady holds the engine lock while it starts the page parser again, and
+// deep tables ask whether the VLM is usable, which takes the same lock.
+func TestEnsureReadyWithDeepTablesDoesNotDeadlock(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv(docparser.ModelDirEnv, t.TempDir())
+	t.Setenv(envEngine, "")
+	t.Setenv(envONNX, "1")
+	t.Setenv(envDeep, "1")
+	t.Setenv(envOffline, "1") // no models: the parser stays off, after the question
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		(&EIFDoclingEngine{hybridUnloaded: true}).EnsureReady()
+	}()
+	select {
+	case <-done:
+	case <-time.After(20 * time.Second):
+		t.Fatal("EnsureReady did not return")
 	}
 }

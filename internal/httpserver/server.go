@@ -11,6 +11,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -84,6 +85,7 @@ type Server struct {
 	baseCtx    context.Context // parent of every request context; cancelled to unblock handlers at the shutdown deadline
 	cancelBase context.CancelFunc
 	inflight   atomic.Int64 // /convert-style requests currently running
+	converting atomic.Int64 // conversions running in the engine; the last one to end arms the idle timer
 
 	uploadIdle time.Duration // no upload bytes for this long aborts the request (408)
 	uploadMax  time.Duration // total upload time limit (408); the conversion phase is not covered
@@ -135,7 +137,7 @@ func (s *Server) cancelIdleTimer() {
 func (s *Server) armIdleTimer() {
 	s.idleMu.Lock()
 	defer s.idleMu.Unlock()
-	if s.idleUnload <= 0 {
+	if s.idleUnload <= 0 || s.draining() {
 		return
 	}
 	if s.idleTimer != nil {
@@ -149,8 +151,8 @@ func (s *Server) armIdleTimer() {
 		}
 		s.engMu.Lock()
 		defer s.engMu.Unlock()
-		if s.inflight.Load() > 0 {
-			return
+		if s.converting.Load() > 0 {
+			return // that conversion arms the timer again when it ends
 		}
 		if u.UnloadIdle() {
 			s.unloaded.Store(true)
@@ -282,10 +284,30 @@ func (s *Server) guard(next http.Handler) http.Handler {
 			writeError(w, http.StatusUnauthorized, "missing or invalid bearer token")
 			return
 		}
+		if !s.authRequired() && fromForeignPage(r) {
+			writeError(w, http.StatusForbidden, "requests from web pages of other sites are refused")
+			return
+		}
 		s.inflight.Add(1)
 		defer s.inflight.Add(-1)
 		next.ServeHTTP(w, r)
 	})
+}
+
+// fromForeignPage reports a request that changes state or starts work and that a
+// web page of another site made the browser send. A form post to a loopback
+// address needs no permission from us, so without a token any page the user
+// opens could start conversions. Clients that are not browsers (the gleann host,
+// curl) send neither header; pages served from this machine are accepted.
+func fromForeignPage(r *http.Request) bool {
+	if r.Method == http.MethodGet || r.Method == http.MethodHead {
+		return false // only reports state, and the page cannot read the answer
+	}
+	if origin := r.Header.Get("Origin"); origin != "" {
+		u, err := url.Parse(origin)
+		return err != nil || !isLoopbackName(u.Hostname()) // "null" has no host
+	}
+	return strings.EqualFold(r.Header.Get("Sec-Fetch-Site"), "cross-site")
 }
 
 // Handler routes the plugin's endpoints.
@@ -310,6 +332,10 @@ func loopbackHost(r *http.Request) bool {
 	if err != nil {
 		host = r.Host
 	}
+	return isLoopbackName(host)
+}
+
+func isLoopbackName(host string) bool {
 	if host == "localhost" {
 		return true
 	}
@@ -586,6 +612,12 @@ func (s *Server) handleConvert(w http.ResponseWriter, r *http.Request) {
 	}
 	defer ln.release()
 
+	s.converting.Add(1)
+	defer func() {
+		if s.converting.Add(-1) == 0 {
+			s.armIdleTimer()
+		}
+	}()
 	s.cancelIdleTimer()
 	if u, ok := s.eng.(IdleUnloader); ok && s.unloaded.Load() {
 		s.engMu.Lock()
@@ -600,9 +632,6 @@ func (s *Server) handleConvert(w http.ResponseWriter, r *http.Request) {
 	start := time.Now()
 	markdown, pageCount, err := s.convert(r.Context(), tmpPath)
 	s.engMu.RUnlock()
-	if s.inflight.Load() <= 1 {
-		s.armIdleTimer()
-	}
 	if err != nil {
 		s.failed.Add(1)
 		if !errors.Is(err, context.Canceled) {

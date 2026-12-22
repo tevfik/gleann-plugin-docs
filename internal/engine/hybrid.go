@@ -122,7 +122,11 @@ func hybridDPI() int {
 
 // initHybrid loads the ONNX parser when it is enabled. A failure is logged and
 // leaves the engine without it: text layers, Office files and the VLM keep working.
-func (e *EIFDoclingEngine) initHybrid() {
+func (e *EIFDoclingEngine) initHybrid() { e.initHybridWith(e.vlmUsable) }
+
+// initHybridWith is initHybrid with the check whether the VLM is usable: a
+// caller that holds e.mu passes vlmUsableLocked.
+func (e *EIFDoclingEngine) initHybridWith(vlmUsable func() bool) {
 	// Tesseract is not an ONNX model: GLEANN_DOCLING_ONNX=0 does not switch it
 	// off, and the engine is the only way it starts.
 	if strings.EqualFold(os.Getenv(envEngine), "tesseract") {
@@ -189,7 +193,7 @@ func (e *EIFDoclingEngine) initHybrid() {
 	}
 
 	opts := docparser.Options{Profile: profile.Name, Remote: remote}
-	if envTrue(envDeep) && e.vlmUsable() {
+	if envTrue(envDeep) && vlmUsable() {
 		opts.Deep = &eifDeep{e: e}
 	}
 	p, err := docparser.New(opts)

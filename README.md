@@ -111,7 +111,10 @@ Run the HTTP server manually for testing or microservice deployment:
 
 ```bash
 ./bin/gleann-plugin-docs --serve --port 8765
+./bin/gleann-plugin-docs --serve --idle-unload 10m   # give the memory of the OCR and VLM models back when idle
 ```
+
+`--idle-unload` (or `GLEANN_DOCS_IDLE_UNLOAD`, a duration such as `10m`; `0` or unset: never) releases the loaded models that long after the last conversion; the next one loads them again.
 
 ---
 
@@ -121,7 +124,7 @@ The plugin implements Gleann's standard plugin protocol:
 
 ### Authentication and access
 
-Every route, `/health` included, requires a loopback `Host` (`localhost`, `127.0.0.1`, `[::1]`, spelled in lower case; anything else gets 403, which stops DNS rebinding). Every route except `/health` also requires, when a token is configured, `Authorization: Bearer <token>` (401 otherwise). The token is the `GLEANN_PLUGIN_TOKEN` that gleann sets when it starts the plugin, or the one given with `--token` / `GLEANN_DOCS_TOKEN`; either is accepted. Without any token the plugin keeps its old open behaviour and logs a warning at startup. A reverse proxy that forwards a non-loopback `Host` gets 403.
+Every route, `/health` included, requires a loopback `Host` (`localhost`, `127.0.0.1`, `[::1]`, spelled in lower case; anything else gets 403, which stops DNS rebinding). Every route except `/health` also requires, when a token is configured, `Authorization: Bearer <token>` (401 otherwise). The token is the `GLEANN_PLUGIN_TOKEN` that gleann sets when it starts the plugin, or the one given with `--token` / `GLEANN_DOCS_TOKEN`; either is accepted. Without any token the plugin keeps its old open behaviour and logs a warning at startup, but refuses (403) a `POST` or `PUT` that a web page of another site sends through a browser (a foreign `Origin`, or `Sec-Fetch-Site: cross-site`); clients that send neither header, such as gleann and `curl`, and pages served from this machine are not affected. A reverse proxy that forwards a non-loopback `Host` gets 403.
 
 ### Limits and status codes
 

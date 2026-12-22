@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -41,8 +42,7 @@ func (e *readerEngine) Convert(ctx context.Context, filePath string) (string, in
 		}
 	}
 	if b, _ := os.ReadFile(filePath); strings.Contains(string(b), "bad") {
-		var m map[string]int
-		m["x"] = 1 // a nil map write: a panic, as a bug in a parser would be
+		panic("a bug in a parser")
 	}
 	if e.hold != nil {
 		select {
@@ -146,5 +146,35 @@ func TestServerIdleUnloadAndLazyReload(t *testing.T) {
 	}
 	if eng.reloads.Load() != 1 {
 		t.Fatalf("reloads = %d, want 1 on next /convert", eng.reloads.Load())
+	}
+}
+
+// The last conversions often end together (a batch of files). Whichever ends last
+// must arm the timer; a request of another kind that is still open must not
+// prevent it.
+func TestIdleUnloadAfterConversionsThatEndTogether(t *testing.T) {
+	for i := range 20 {
+		eng := &readerEngine{hold: make(chan struct{})}
+		s := New(eng, 0)
+		s.heavy, s.light = newLane(classHeavy, 2, 2), newLane(classLight, 4, 4)
+		s.SetIdleUnload(20 * time.Millisecond)
+		s.inflight.Add(1) // a long upload or a /settings request
+		h := s.Handler()
+		var wg sync.WaitGroup
+		for range 4 {
+			wg.Go(func() { upload(t, h, "a.txt") })
+		}
+		for deadline := time.Now().Add(10 * time.Second); eng.running.Load() < 4; time.Sleep(time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatal("the conversions did not start")
+			}
+		}
+		close(eng.hold)
+		wg.Wait()
+		for deadline := time.Now().Add(5 * time.Second); eng.unloads.Load() == 0; time.Sleep(2 * time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatalf("round %d: the idle sessions were never unloaded", i)
+			}
+		}
 	}
 }

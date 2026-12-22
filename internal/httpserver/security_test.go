@@ -143,3 +143,39 @@ func TestServeSweepsOnlyItsOwnTempDir(t *testing.T) {
 		t.Error("a fresh gleann-img-* must be kept")
 	}
 }
+
+func TestWebPagesOfOtherSitesCannotConvert(t *testing.T) {
+	t.Setenv(config.ConfigEnv, t.TempDir()+"/docs.json")
+	t.Setenv("GLEANN_DOCS_TOKEN", "")
+	for _, c := range []struct {
+		name, method, path, header, value, token string
+		want                                     int
+	}{
+		{"the host sends no Origin", "POST", "/convert", "", "", "", 400},
+		{"another site", "POST", "/convert", "Origin", "https://evil.example", "", 403},
+		{"a name that looks local", "POST", "/convert", "Origin", "http://localhost.evil.example", "", 403},
+		{"a sandboxed page", "POST", "/convert", "Origin", "null", "", 403},
+		{"only Sec-Fetch-Site", "POST", "/convert", "Sec-Fetch-Site", "cross-site", "", 403},
+		{"settings", "PUT", "/settings", "Origin", "https://evil.example", "", 403},
+		{"a page of this machine", "POST", "/convert", "Origin", "http://localhost:3000", "", 400},
+		{"IPv6 loopback", "POST", "/convert", "Origin", "http://[::1]:8080", "", 400},
+		{"reading state", "GET", "/info", "Origin", "https://evil.example", "", 200},
+		{"with the token", "POST", "/convert", "Origin", "https://app.example", "s3cret", 400},
+		{"with a wrong token", "POST", "/convert", "Origin", "https://app.example", "wrong", 401},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Setenv("GLEANN_PLUGIN_TOKEN", "")
+			if c.token != "" {
+				t.Setenv("GLEANN_PLUGIN_TOKEN", "s3cret")
+			}
+			req := authedRequest(t, c.method, c.path, c.token, "127.0.0.1:8765")
+			if c.header != "" {
+				req.Header.Set(c.header, c.value)
+			}
+			// 400 is /convert's answer to a request without a multipart body.
+			if got := status(New(&mockEngine{available: true, name: "docling-eif"}, 8765).Handler(), req); got != c.want {
+				t.Errorf("status %d, want %d", got, c.want)
+			}
+		})
+	}
+}
