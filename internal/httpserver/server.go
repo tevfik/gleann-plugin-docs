@@ -32,7 +32,7 @@ import (
 
 // PluginVersion is overridden at release build time with
 // -ldflags "-X github.com/tevfik/gleann-plugin-docs/internal/httpserver.PluginVersion=<tag without v>".
-var PluginVersion = "1.8.3"
+var PluginVersion = "1.10.0"
 
 const (
 	PluginName = "gleann-plugin-docs"

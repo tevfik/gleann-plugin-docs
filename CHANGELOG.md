@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [1.10.0] — 2026-12-23
+
 ### Security
 - **Dependencies and toolchain:** Go 1.27.5, `golang.org/x/net` v0.65.0 and `golang.org/x/image` v0.49.0. A TIFF whose size the new decoder refuses by itself is still answered with 413.
 - **Damaged `.xls` files:** the container of legacy workbooks is read by a bounded reader of our own (`extrame/ole2` is gone). A damaged allocation table ended the whole daemon or read until memory ran out; it is 422 now.
