@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"log"
 	"os"
+	"regexp"
 	"strings"
 	"sync"
 	"unicode/utf8"
@@ -83,9 +84,15 @@ func mostlyUTF8(b []byte) bool {
 	return good > bad
 }
 
-// htmlCharset is the encoding an HTML file declares in a meta element, or "".
+var xmlEncodingRe = regexp.MustCompile(`^\s*<\?xml[^>]*\sencoding\s*=\s*["']([^"']+)`)
+
+// htmlCharset is the encoding an HTML file declares in its XML declaration or in
+// a meta element, or "".
 func htmlCharset(b []byte) string {
 	head := b[:min(len(b), 1024)]
+	if m := xmlEncodingRe.FindSubmatch(head); m != nil {
+		return string(m[1])
+	}
 	if !bytes.Contains(bytes.ToLower(head), []byte("charset")) {
 		return "" // DetermineEncoding would guess
 	}

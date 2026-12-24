@@ -7,6 +7,7 @@ import (
 	"io"
 	"path"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -203,7 +204,7 @@ func readSharedStrings(budget *zipBudget, f *zip.File) ([]string, error) {
 			switch elem.Name.Local {
 			case "si":
 				inSI = false
-				list = append(list, current.String())
+				list = append(list, unescapeST(current.String()))
 			case "rPh":
 				phonetic--
 			case "t":
@@ -326,6 +327,7 @@ func parseWorksheet(budget *zipBudget, ob *outBudget, f *zip.File, sharedStrings
 	var cellType string
 	var cellCol, cellStyle int
 	var inValue, inInline bool
+	phonetic := 0 // inside a reading hint (<rPh>) of an inline string
 	nextCol := 0
 	// Cells may point at one large shared string again and again; count the
 	// text they stand for so a small sheet cannot render gigabytes.
@@ -379,6 +381,8 @@ func parseWorksheet(budget *zipBudget, ob *outBudget, f *zip.File, sharedStrings
 				inValue = true
 			case "is":
 				inInline = true
+			case "rPh":
+				phonetic++
 			}
 		case xml.EndElement:
 			switch elem.Name.Local {
@@ -388,6 +392,9 @@ func parseWorksheet(budget *zipBudget, ob *outBudget, f *zip.File, sharedStrings
 				}
 			case "c":
 				val := strings.TrimSpace(currentVal.String())
+				if cellType == "inlineStr" || cellType == "str" {
+					val = strings.TrimSpace(unescapeST(val))
+				}
 				switch cellType {
 				case "s":
 					if val != "" {
@@ -427,9 +434,11 @@ func parseWorksheet(budget *zipBudget, ob *outBudget, f *zip.File, sharedStrings
 				inValue = false
 			case "is":
 				inInline = false
+			case "rPh":
+				phonetic--
 			}
 		case xml.CharData:
-			if inValue || inInline {
+			if (inValue || inInline) && phonetic == 0 {
 				currentVal.Write(elem)
 			}
 		}
@@ -463,6 +472,27 @@ func rowsToMarkdown(ob *outBudget, rows [][]string) (string, error) {
 	res := out.String()
 	out.Discard()
 	return res, nil
+}
+
+var stEscape = regexp.MustCompile(`_x[0-9A-Fa-f]{4}_`)
+
+// unescapeST undoes the _xHHHH_ form in which Office strings hold characters
+// XML does not allow, "_x000D_" for a carriage return and "_x005F_" for an
+// underscore that would start such a form. Control characters are dropped.
+func unescapeST(s string) string {
+	if !strings.Contains(s, "_x") {
+		return s
+	}
+	return stEscape.ReplaceAllStringFunc(s, func(m string) string {
+		n, _ := strconv.ParseUint(m[2:6], 16, 16)
+		switch {
+		case n == '\t' || n == '\n':
+			return string(rune(n))
+		case n < 0x20 || n >= 0xD800 && n < 0xE000:
+			return ""
+		}
+		return string(rune(n))
+	})
 }
 
 func hasContent(row []string) bool {

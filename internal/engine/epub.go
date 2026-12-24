@@ -3,7 +3,6 @@ package engine
 import (
 	"archive/zip"
 	"encoding/xml"
-	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -95,6 +94,7 @@ func extractEPUB(ob *outBudget, filePath string) (string, int, error) {
 	var chapters []string
 	validCount := 0
 	read := map[*zip.File]bool{}
+	encrypted := encryptedFiles(budget, fileMap["META-INF/encryption.xml"])
 
 	for _, chPath := range chapterFiles {
 		norm := path.Clean(strings.ReplaceAll(chPath, "\\", "/"))
@@ -115,20 +115,24 @@ func extractEPUB(ob *outBudget, filePath string) (string, int, error) {
 		}
 		read[zf] = true
 
+		if encrypted[zf.Name] {
+			return "", 0, fmt.Errorf("%w: the chapters are encrypted (copy protection)", ErrCorruptInput)
+		}
 		rc, err := openEntry(budget, zf)
-		if errors.Is(err, ErrTooLarge) {
-			return "", 0, err
-		}
 		if err != nil {
-			continue
+			return "", 0, fmt.Errorf("chapter %s: %w", path.Base(zf.Name), err)
 		}
-		md, err := extractHTML(ob, rc)
+		data, err := io.ReadAll(rc)
 		_ = rc.Close()
-		if errors.Is(err, ErrTooLarge) {
-			return "", 0, err
+		if err != nil { // a chapter that cannot be read must not go missing silently
+			return "", 0, fmt.Errorf("chapter %s: %w", path.Base(zf.Name), err)
+		}
+		md, err := extractHTML(ob, strings.NewReader(htmlText(data)))
+		if err != nil {
+			return "", 0, fmt.Errorf("chapter %s: %w", path.Base(zf.Name), err)
 		}
 
-		if err == nil && strings.TrimSpace(md) != "" {
+		if strings.TrimSpace(md) != "" {
 			chapters = append(chapters, md)
 			validCount++
 		}
@@ -143,6 +147,34 @@ func extractEPUB(ob *outBudget, filePath string) (string, int, error) {
 		return "", 0, err
 	}
 	return joined, validCount, nil
+}
+
+// encryptedFiles lists the files META-INF/encryption.xml names. Books without
+// copy protection have it too, for fonts.
+func encryptedFiles(budget *zipBudget, f *zip.File) map[string]bool {
+	out := map[string]bool{}
+	if f == nil {
+		return out
+	}
+	rc, err := openEntry(budget, f)
+	if err != nil {
+		return out
+	}
+	defer rc.Close()
+	dec := xml.NewDecoder(rc)
+	for {
+		tok, err := dec.Token()
+		if err != nil {
+			return out
+		}
+		if se, ok := tok.(xml.StartElement); ok && se.Name.Local == "CipherReference" {
+			for _, a := range se.Attr {
+				if name, err := url.PathUnescape(a.Value); err == nil && a.Name.Local == "URI" {
+					out[name] = true
+				}
+			}
+		}
+	}
 }
 
 func findOPFPath(budget *zipBudget, z *zip.ReadCloser) string {

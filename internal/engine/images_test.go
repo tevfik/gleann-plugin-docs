@@ -39,7 +39,7 @@ func TestExtraImageFormatsDecodeToPNG(t *testing.T) {
 			t.Fatal(err)
 		}
 		os.WriteFile(p, buf.Bytes(), 0o644)
-		out, cleanup, err := toTempPNG(p)
+		out, cleanup, err := rasterToPNG(t, p)
 		if err != nil {
 			t.Fatalf("%s: %v", ext, err)
 		}
@@ -184,4 +184,13 @@ func TestExtractPPTXMarksPictures(t *testing.T) {
 		strings.Index(got, "Fleet by type") > strings.Index(got, imageMarker("image3.png")) {
 		t.Errorf("got %q", got)
 	}
+}
+
+func rasterToPNG(t *testing.T, path string) (string, func(), error) {
+	t.Helper()
+	img, err := decodeImage(path)
+	if err != nil {
+		return "", nil, err
+	}
+	return writeTempPNG(img)
 }

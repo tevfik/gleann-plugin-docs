@@ -34,6 +34,8 @@ var budgetExemptions = map[string]string{
 	"xlsx.go:parseWorksheet:strings.Builder":           "text of one cell, bounded by the member read through the zip budget; cells are charged per use",
 	"docx.go:docxPara:strings.Builder":                 "text of one paragraph, copied 1:1 from XML already charged to the zip budget",
 	"docx.go:parseDocumentXML:strings.Join":            "joins the paragraphs of one cell, 1:1 input text; the table is charged by writeTable",
+	"docx.go:read:strings.Builder":                     "text of one note, copied 1:1 from XML already charged to the zip budget; written once, charged then",
+	"docx.go:read:strings.Join":                        "collapses the whitespace of one note, never larger than it",
 	"images.go:pictureTextBlock:strings.Join":          "quotes one picture's text, which appendEmbeddedImageText charged (chargeText)",
 	"docling_eif.go:normSpace:strings.Join":            "normalises the page text for the picture-text comparison; not output",
 	"images.go:placeImageTexts:strings.Builder":        "the document with its picture texts in place: md was charged, each picture text is charged before it is placed",

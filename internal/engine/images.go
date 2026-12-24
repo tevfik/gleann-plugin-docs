@@ -14,9 +14,11 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 
+	"github.com/tevfik/gleann-plugin-docs/internal/docparser"
 	_ "golang.org/x/image/bmp"  // .bmp inputs (.tif/.tiff: limits.go imports the TIFF decoder)
 	_ "golang.org/x/image/webp" // .webp inputs
 )
@@ -32,13 +34,42 @@ const (
 	maxEmbeddedImages = 40
 )
 
-// toTempPNG decodes any supported image file and writes it as a temporary PNG.
-func toTempPNG(src string) (string, func(), error) {
-	img, err := decodeImage(src)
+// convertRaster reads a .tif, .bmp or .webp file, a TIFF with all its pages.
+func (e *EIFDoclingEngine) convertRaster(ctx context.Context, path string) (string, int, error) {
+	_, ob := budgetFrom(ctx)
+	var texts []string
+	err := eachTIFFPage(path, func(i, pages int, img image.Image) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		tmp, cleanup, err := writeTempPNG(img)
+		if err != nil {
+			return err
+		}
+		defer cleanup()
+		md, err := e.convertPage(ctx, tmp)
+		if err != nil {
+			what := "OCR failed on " + filepath.Base(path)
+			if pages > 1 {
+				what = fmt.Sprintf("OCR failed on page %d of %s", i+1, filepath.Base(path))
+			}
+			return pageFailure(err, what)
+		}
+		texts = append(texts, md)
+		return chargeText(ob, md)
+	})
 	if err != nil {
-		return "", nil, err
+		return "", 0, err
 	}
-	return writeTempPNG(img)
+	pages := len(texts)
+	if pages > 1 {
+		if err := markPages(ctx, ob, texts, func(i int) int { return i + 1 }); err != nil {
+			return "", 0, err
+		}
+		texts = slices.DeleteFunc(texts, func(t string) bool { return strings.TrimSpace(t) == "" })
+	}
+	md, err := joinBudgeted(ob, texts, "\n\n")
+	return md, pages, err
 }
 
 func writeTempPNG(img image.Image) (string, func(), error) {
@@ -136,7 +167,7 @@ func readEmbeddedImage(budget *zipBudget, f *zip.File, zipPath string) (image.Im
 	if bd := img.Bounds(); bd.Dx() < minEmbeddedSide || bd.Dy() < minEmbeddedSide {
 		return nil, false, nil
 	}
-	return img, true, nil
+	return docparser.Upright(img, imageOrientation(rd)), true, nil
 }
 
 // imageMarkerRe matches the marker the DOCX/PPTX extractors leave where a

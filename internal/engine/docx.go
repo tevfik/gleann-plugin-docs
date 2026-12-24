@@ -22,37 +22,134 @@ func extractDocx(ob *outBudget, filePath string) (string, error) {
 	}
 	defer r.Close()
 
-	var docFile, stylesFile, relsFile *zip.File
+	files := map[string]*zip.File{}
 	for _, f := range r.File {
-		switch f.Name {
-		case "word/document.xml":
-			docFile = f
-		case "word/styles.xml":
-			stylesFile = f
-		case "word/_rels/document.xml.rels":
-			relsFile = f
+		files[f.Name] = f
+	}
+	budget := newZipBudget()
+	docPart := "word/document.xml"
+	if files[docPart] == nil { // Word on the web writes word/document2.xml
+		for _, target := range readRels(budget, files["_rels/.rels"]) {
+			if p := resolvePart("", target); path.Dir(p) == "word" && files[p] != nil {
+				docPart = p
+			}
 		}
 	}
+	docFile := files[docPart]
 	if docFile == nil {
 		return "", fmt.Errorf("word/document.xml not found in %s", filepath.Base(filePath))
 	}
+	rels := readRels(budget, files["word/_rels/"+path.Base(docPart)+".rels"])
+	// part finds "word/styles.xml", or the numbered name the relationships give it.
+	part := func(name string) *zip.File {
+		if f := files["word/"+name+".xml"]; f != nil {
+			return f
+		}
+		for _, target := range rels {
+			p := resolvePart(docPart, target)
+			if strings.TrimRight(strings.TrimSuffix(path.Base(p), ".xml"), "0123456789") == name {
+				return files[p]
+			}
+		}
+		return nil
+	}
 
-	budget := newZipBudget()
 	var styles map[string]int
-	if stylesFile != nil {
+	if stylesFile := part("styles"); stylesFile != nil {
 		if rc, err := openEntry(budget, stylesFile); err == nil {
 			styles = parseHeadingStyles(rc)
 			rc.Close()
 		}
 	}
 
+	notes := docxNotes{}
+	for _, kind := range []string{"footnote", "endnote"} {
+		if err := notes.read(budget, part(kind+"s"), kind); err != nil {
+			return "", fmt.Errorf("%ss: %w", kind, err)
+		}
+	}
+
 	rc, err := openEntry(budget, docFile)
 	if err != nil {
-		return "", fmt.Errorf("open word/document.xml: %w", err)
+		return "", fmt.Errorf("open %s: %w", docPart, err)
 	}
 	defer rc.Close()
 
-	return parseDocumentXML(ob, rc, styles, mediaNames(readRels(budget, relsFile), "word/document.xml", "word/media"))
+	return parseDocumentXML(ob, rc, styles, mediaNames(rels, docPart, "word/media"), notes)
+}
+
+// docxNotes holds the text of the footnotes and endnotes by kind and id ("footnote 2").
+type docxNotes map[string]string
+
+func (n docxNotes) read(budget *zipBudget, f *zip.File, kind string) error {
+	if f == nil {
+		return nil
+	}
+	rc, err := openEntry(budget, f)
+	if err != nil {
+		return err
+	}
+	defer rc.Close()
+	dec := xml.NewDecoder(rc)
+	var text strings.Builder
+	key, inT := "", false
+	for {
+		tok, err := dec.Token()
+		if err == io.EOF {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		switch e := tok.(type) {
+		case xml.StartElement:
+			switch {
+			case docxOldContent(e.Name.Local):
+				if err := dec.Skip(); err != nil {
+					return err
+				}
+			case e.Name.Local == kind:
+				key = noteKey(kind, e)
+				text.Reset()
+			case e.Name.Local == "t":
+				inT = true
+			case e.Name.Local == "noBreakHyphen":
+				text.WriteString("-")
+			case e.Name.Local == "tab", e.Name.Local == "br", e.Name.Local == "cr":
+				text.WriteString(" ")
+			}
+		case xml.EndElement:
+			switch e.Name.Local {
+			case "t":
+				inT = false
+			case "p":
+				text.WriteString(" ")
+			case kind:
+				if t := strings.Join(strings.Fields(text.String()), " "); t != "" {
+					n[key] = t
+				}
+			}
+		case xml.CharData:
+			if inT {
+				text.Write(e)
+			}
+		}
+	}
+}
+
+func noteKey(kind string, e xml.StartElement) string {
+	for _, a := range e.Attr {
+		if a.Name.Local == "id" {
+			return kind + " " + a.Value
+		}
+	}
+	return kind
+}
+
+// docxOldContent reports an element that holds what tracked changes replaced:
+// text at the place it was moved from, or the properties before a change.
+func docxOldContent(name string) bool {
+	return name == "moveFrom" || strings.HasSuffix(name, "PrChange")
 }
 
 // mediaNames maps relationship ids to the base names of the pictures they point
@@ -144,6 +241,7 @@ type docxTable struct {
 	cur     []string
 	cell    []string
 	depth   int
+	span    int // columns the current cell covers
 	inCell  bool
 	maxCols int
 	pics    []string // pictures inside the table, placed after it
@@ -152,7 +250,7 @@ type docxTable struct {
 // parseDocumentXML converts word/document.xml to Markdown. Pictures whose
 // relationship id is in pics leave an image marker where they stand, so the
 // text read from them can be put back at that place (placeImageTexts).
-func parseDocumentXML(ob *outBudget, r io.Reader, styles map[string]int, pics map[string]string) (string, error) {
+func parseDocumentXML(ob *outBudget, r io.Reader, styles map[string]int, pics map[string]string, notes docxNotes) (string, error) {
 	decoder := xml.NewDecoder(r)
 
 	sb := newMDBuilderOn(ob)
@@ -161,6 +259,10 @@ func parseDocumentXML(ob *outBudget, r io.Reader, styles map[string]int, pics ma
 	var inT bool
 	prevWasList := false
 	var alt altContent
+	var noteList []string // the notes referred to, in order
+	noteNo := map[string]int{}
+	var padBytes int64 // columns added for merged cells, charged like the padding of a sheet
+	maxBytes := ob.remaining()
 
 	writeBlock := func(s string) {
 		if sb.Len() > 0 {
@@ -240,6 +342,12 @@ func parseDocumentXML(ob *outBudget, r io.Reader, styles map[string]int, pics ma
 			} else if skipped {
 				continue
 			}
+			if docxOldContent(elem.Name.Local) {
+				if err := decoder.Skip(); err != nil {
+					return "", err
+				}
+				continue
+			}
 			switch elem.Name.Local {
 			case "tbl":
 				if tbl == nil {
@@ -255,6 +363,22 @@ func parseDocumentXML(ob *outBudget, r io.Reader, styles map[string]int, pics ma
 				if tbl != nil && tbl.depth == 1 {
 					tbl.inCell = true
 					tbl.cell = nil
+					tbl.span = 1
+				}
+			case "gridSpan", "gridBefore":
+				// A merged cell covers several columns, a row may start in a later one:
+				// without them the cells that follow stand under the wrong header.
+				if tbl != nil && tbl.depth == 1 {
+					n, _ := strconv.Atoi(attrVal(elem))
+					n = min(max(n, 0), docxMaxSpan)
+					if padBytes += int64(n) * xlsxPadCost; padBytes > maxBytes {
+						return "", fmt.Errorf("%w: merged table cells exceed %d bytes (GLEANN_DOCS_MAX_MARKDOWN_BYTES)", ErrTooLarge, maxBytes)
+					}
+					if tbl.inCell {
+						tbl.span = max(n, 1)
+					} else if elem.Name.Local == "gridBefore" {
+						tbl.cur = append(tbl.cur, make([]string, n)...)
+					}
 				}
 			case "p":
 				paras = append(paras, &docxPara{})
@@ -290,6 +414,10 @@ func parseDocumentXML(ob *outBudget, r io.Reader, styles map[string]int, pics ma
 				if p := cur(); p != nil {
 					p.list = true
 				}
+			case "numId":
+				if p := cur(); p != nil && attrVal(elem) == "0" { // numbering taken off
+					p.list = false
+				}
 			case "ilvl":
 				if p := cur(); p != nil {
 					for _, a := range elem.Attr {
@@ -301,6 +429,19 @@ func parseDocumentXML(ob *outBudget, r io.Reader, styles map[string]int, pics ma
 				}
 			case "t":
 				inT = true
+			case "noBreakHyphen":
+				if p := cur(); p != nil {
+					p.text.WriteString("-")
+				}
+			case "footnoteReference", "endnoteReference":
+				key := noteKey(strings.TrimSuffix(elem.Name.Local, "Reference"), elem)
+				if p := cur(); p != nil && notes[key] != "" {
+					if noteNo[key] == 0 {
+						noteList = append(noteList, key)
+						noteNo[key] = len(noteList)
+					}
+					fmt.Fprintf(&p.text, "[^%d]", noteNo[key])
+				}
 			case "blip", "imagedata":
 				// a:blip r:embed (DrawingML) or v:imagedata r:id (VML)
 				if p := cur(); p != nil {
@@ -335,10 +476,10 @@ func parseDocumentXML(ob *outBudget, r io.Reader, styles map[string]int, pics ma
 				if tbl != nil && tbl.depth == 1 {
 					cell := strings.Join(tbl.cell, "<br>")
 					cell = strings.ReplaceAll(cell, "|", "\\|")
-					if len(tbl.cur) >= maxTableCols {
+					if len(tbl.cur)+tbl.span > maxTableCols {
 						return "", fmt.Errorf("%w: a table row has more than %d cells", ErrCorruptInput, maxTableCols)
 					}
-					tbl.cur = append(tbl.cur, cell)
+					tbl.cur = append(append(tbl.cur, cell), make([]string, tbl.span-1)...)
 					tbl.inCell = false
 				}
 			case "tr":
@@ -373,8 +514,25 @@ func parseDocumentXML(ob *outBudget, r io.Reader, styles map[string]int, pics ma
 		}
 	}
 
+	for i, key := range noteList {
+		writeBlock(fmt.Sprintf("[^%d]: %s", i+1, notes[key]))
+	}
+
 	if err := sb.Err(); err != nil {
 		return "", err
 	}
 	return strings.TrimSpace(sb.String()), nil
+}
+
+// docxMaxSpan is the most columns a Word table has.
+const docxMaxSpan = 63
+
+// attrVal returns the w:val attribute of e.
+func attrVal(e xml.StartElement) string {
+	for _, a := range e.Attr {
+		if a.Name.Local == "val" {
+			return a.Value
+		}
+	}
+	return ""
 }

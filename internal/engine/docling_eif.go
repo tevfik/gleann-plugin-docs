@@ -459,19 +459,7 @@ func (e *EIFDoclingEngine) convert(ctx context.Context, filePath string) (string
 
 	// TIFF / BMP / WebP: decode in Go, read as PNG.
 	if extraImageExts[ext] {
-		tmp, cleanup, err := toTempPNG(filePath)
-		if err != nil {
-			return "", 0, err
-		}
-		defer cleanup()
-		md, err := e.convertPage(ctx, tmp)
-		if err != nil {
-			return "", 0, pageFailure(err, "OCR failed on "+filepath.Base(filePath))
-		}
-		if err := chargeText(ob, md); err != nil {
-			return "", 0, err
-		}
-		return md, 1, nil
+		return e.convertRaster(ctx, filePath)
 	}
 
 	// Images: PNG, JPG, JPEG
@@ -666,7 +654,7 @@ func pdfParseError(ctx context.Context, pdfPath string, err error) error {
 			return errors.New("cannot read the uploaded PDF on the server")
 		}
 		_ = f.Close()
-		return fmt.Errorf("%w: the PDF is damaged or truncated and cannot be parsed (pdftotext exit 1)", ErrCorruptInput)
+		return fmt.Errorf("%w: the PDF is damaged or needs a password and cannot be read (pdftotext exit 1)", ErrCorruptInput)
 	case 3:
 		return fmt.Errorf("%w: %w (pdftotext exit 3)", ErrCorruptInput, errPDFRestricted)
 	}
@@ -1129,7 +1117,7 @@ func (e *EIFDoclingEngine) readDigitalPage(ctx context.Context, pdfPath string, 
 	bp, bpErr := pdfPageBBox(ctx, pdfPath, page)
 	scale := 0.0
 	if bpErr == nil && bp.Width > 0 {
-		scale = float64(img.Bounds().Dx()) / bp.Width
+		scale = bboxScale(bp, img.Bounds())
 	}
 	md := text
 	if tables, err := e.hybrid.TableBoxes(ctx, img); err != nil {

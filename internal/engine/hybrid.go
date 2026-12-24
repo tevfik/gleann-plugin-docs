@@ -201,7 +201,7 @@ func (e *EIFDoclingEngine) initHybridWith(vlmUsable func() bool) {
 		}
 	}
 
-	opts := docparser.Options{Profile: profile.Name, Remote: remote}
+	opts := docparser.Options{Profile: profile.Name, Remote: remote, Level: levelPage}
 	if envTrue(envDeep) && vlmUsable() {
 		opts.Deep = &eifDeep{e: e}
 	}
@@ -448,14 +448,29 @@ func decodeImage(path string) (image.Image, error) {
 		return nil, err
 	}
 	defer f.Close()
-	if err := checkImageConfig(f, MaxPixels()); err != nil {
-		return nil, fmt.Errorf("%s: %w", filepath.Base(path), err)
-	}
-	img, err := decodeImageSafe(f)
+	img, err := decodeImageFrom(f)
 	if err != nil {
 		return nil, fmt.Errorf("decoding %s: %w", filepath.Base(path), err)
 	}
 	return img, nil
+}
+
+// imageFile is what decodeImageFrom reads.
+type imageFile interface {
+	io.ReadSeeker
+	io.ReaderAt
+}
+
+// decodeImageFrom checks the size of a picture, decodes it and turns it upright.
+func decodeImageFrom(f imageFile) (image.Image, error) {
+	if err := checkImageConfig(f, MaxPixels()); err != nil {
+		return nil, err
+	}
+	img, err := decodeImageSafe(f)
+	if err != nil {
+		return nil, err
+	}
+	return docparser.Upright(img, imageOrientation(f)), nil
 }
 
 // eifDeep sends table regions to Granite-Docling through eif-runtime with a

@@ -106,8 +106,10 @@ func groupLines(lines []image.Rectangle) [][]image.Rectangle {
 }
 
 // isFurniture reports whether r lies inside the header or footer band of a page.
+// The band of an image that is longer than a sheet of paper (a receipt, a long
+// screenshot) is that of a sheet of its width: it holds one line, not six.
 func isFurniture(r, page image.Rectangle) bool {
-	band := int(furnitureBand * float64(page.Dy()))
+	band := int(furnitureBand * min(float64(page.Dy()), 1.5*float64(page.Dx())))
 	return r.Max.Y <= page.Min.Y+band || r.Min.Y >= page.Max.Y-band
 }
 

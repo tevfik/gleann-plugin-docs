@@ -23,6 +23,17 @@
 - **`infer_binary` with a server that only takes JSON** works: refused calls are repeated as JSON, and the plugin then stays with JSON. Every page failed before.
 - **Status codes:** a PDF with only blank pages is an empty 200, not 503, on a machine without OCR; a damaged `.xls` is 422, not 503, without LibreOffice; a result over the size limit counts as `failed` in `/health`.
 - **Summaries** no longer skip text that follows its heading without a blank line, and `convert --json` names the format `pdf` like the server does, not `.pdf`.
+- **Turned and tilted scans** are read with the default OCR: pages scanned sideways or upside down gave nothing or noise, and a tilt of 2 degrees or more lost letters and whole lines.
+- **Photos from phones** are turned the way they were taken (EXIF orientation); text in them was not found.
+- **TIFF files with several pages** are read to the end, with page marks; only the first page was.
+- **Small labels, cut-outs and long receipts:** text is no longer lost because the whole image was taken for a picture, or its first and last lines for a page header and footer.
+- **Tables on PDF pages with a rotation entry** are rebuilt correctly; rows and the first column fell out of the table.
+- **Word:** footnotes and endnotes are kept, cells after a merged cell stay in their column, moved text appears once, a tracked style change no longer makes a heading, non-breaking hyphens are kept, and documents saved by Word on the web (`document2.xml`) open.
+- **PowerPoint:** slides are no longer skipped when the program that wrote the file does not name its links `rId...`.
+- **Excel:** `_x000D_` and similar codes are no longer shown in cells, nor are the reading hints of Japanese text typed into a cell.
+- **HTML:** `div`, `section`, `dt` and other blocks start on a new line (their words ran together), merged table cells keep the columns in place, table captions are kept, tables inside tables are readable, a space next to `&nbsp;` is kept, and text such as `&amp;lt;` is not decoded twice.
+- **EPUB:** chapters with `<title/>` or `<script .../>` in short form are no longer lost, and the encoding a chapter declares is used. A copy-protected book or a chapter that cannot be read is 422; the first gave noise, the second went missing.
+- **A PDF that needs a password** says so; it was only called damaged.
 
 ## [1.10.1] — 2026-12-24
 

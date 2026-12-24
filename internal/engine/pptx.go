@@ -184,7 +184,9 @@ func orderedSlides(budget *zipBudget, files map[string]*zip.File) []string {
 				}
 				if se, ok := tok.(xml.StartElement); ok && se.Name.Local == "sldId" {
 					for _, a := range se.Attr {
-						if a.Name.Local == "id" && strings.HasPrefix(a.Value, "rId") {
+						// r:id; the plain id attribute is a number and names no relationship.
+						// Its form is free: "rId3" from PowerPoint, "R1f2e" from other writers.
+						if a.Name.Local == "id" && a.Name.Space != "" {
 							if t := rels[a.Value]; t != "" {
 								p := resolvePart("ppt/presentation.xml", t)
 								// A slide referenced twice is still one slide: repeating

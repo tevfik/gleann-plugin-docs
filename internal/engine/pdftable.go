@@ -47,6 +47,17 @@ func pdfPageBBox(ctx context.Context, pdfPath string, page int) (bboxPage, error
 	return parseBBox(out)
 }
 
+// bboxScale is the pixels per point of the page image the words of pg are placed
+// on. For a page with /Rotate 90 or 270 pdftotext gives the positions of the
+// turned page but its size before the turn.
+func bboxScale(pg bboxPage, img image.Rectangle) float64 {
+	w, h := float64(img.Dx()), float64(img.Dy())
+	if pg.Height > 0 && math.Abs(w/pg.Height-h/pg.Width) < math.Abs(w/pg.Width-h/pg.Height) {
+		return w / pg.Height
+	}
+	return w / pg.Width
+}
+
 func parseBBox(data []byte) (bboxPage, error) {
 	var doc struct {
 		Pages []bboxPage `xml:"body>doc>page"`

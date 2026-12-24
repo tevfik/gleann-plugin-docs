@@ -5,6 +5,8 @@ import (
 	"net/http/httptest"
 	"slices"
 	"testing"
+
+	"github.com/tevfik/gleann-plugin-docs/internal/engine"
 )
 
 func healthOf(t *testing.T, srv *Server) map[string]any {
@@ -32,8 +34,8 @@ func TestHealthReportsRealBackends(t *testing.T) {
 		v, ok := backends[name]
 		if !ok {
 			t.Errorf("backend %q missing from /health", name)
-		} else if v != false {
-			t.Errorf("backend %q = %v, want false in an empty environment", name, v)
+		} else if want := name == "anydoc" && engine.AnyDocEmbedded; v != want {
+			t.Errorf("backend %q = %v, want %v in an empty environment", name, v, want)
 		}
 	}
 	missing, _ := data["missing"].([]any)
@@ -42,8 +44,8 @@ func TestHealthReportsRealBackends(t *testing.T) {
 		got = append(got, m.(string))
 	}
 	for _, want := range []string{".pdf", ".odt", ".doc"} {
-		if !slices.Contains(got, want) {
-			t.Errorf("missing = %v, want it to list %s", got, want)
+		if listed := want == ".pdf" || !engine.AnyDocEmbedded; slices.Contains(got, want) != listed {
+			t.Errorf("missing = %v, lists %s = %v, want %v", got, want, !listed, listed)
 		}
 	}
 	if data["status"] != "ok" {

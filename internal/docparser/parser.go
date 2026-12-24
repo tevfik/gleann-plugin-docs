@@ -41,6 +41,9 @@ type Options struct {
 	// KeepFurniture keeps recovered text in the header/footer bands (running
 	// titles, page numbers, download notices), which is dropped by default.
 	KeepFurniture bool
+	// Level turns a tilted page so that its lines are level (nil: pages are read
+	// as they are).
+	Level func(image.Image) image.Image
 }
 
 // Parser turns page images into Markdown.
@@ -196,9 +199,21 @@ func (p *Parser) ParsePage(ctx context.Context, img image.Image) (string, error)
 // Each detected line is assigned to the layout block that covers it, lines no
 // block covers become extra blocks, and all lines of the page go through the
 // recogniser in one pool, so the workers stay busy whatever the block sizes.
+//
+// A page scanned sideways or upside down is turned first; the boxes of its
+// blocks are then positions on the turned page.
 func (p *Parser) ParsePageBlocks(ctx context.Context, img image.Image) ([]ParsedBlock, Timings, error) {
+	return p.parsePageBlocks(ctx, img, true)
+}
+
+func (p *Parser) parsePageBlocks(ctx context.Context, img image.Image, mayTurn bool) ([]ParsedBlock, Timings, error) {
 	var t Timings
 	start := time.Now()
+	source := img
+	img, err := p.levelled(ctx, img)
+	if err != nil {
+		return nil, t, err
+	}
 	b := img.Bounds()
 
 	var (
@@ -231,6 +246,15 @@ func (p *Parser) ParsePageBlocks(ctx context.Context, img image.Image) ([]Parsed
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, t, err
+	}
+	if mayTurn {
+		turn, err := p.pageTurn(ctx, img, pageLines)
+		if err != nil {
+			return nil, t, err
+		}
+		if turn != 0 {
+			return p.parsePageBlocks(ctx, Upright(source, turn), false)
+		}
 	}
 	boxes = dropNested(boxes)
 
@@ -351,6 +375,22 @@ func (p *Parser) ParsePageBlocks(ctx context.Context, img image.Image) ([]Parsed
 			kept = append(kept, res)
 		}
 	}
+	if len(kept) == 0 && len(pageLines) > 0 {
+		// The layout model took all there is for a picture or for furniture (a
+		// label, a cut-out, a cover): its text is the content, not decoration.
+		lines, err := p.ocr.recognizeAligned(ctx, img, pageLines, p.opts.Workers, &t)
+		if err != nil {
+			return nil, t, err
+		}
+		lines = keepConfident(lines)
+		t.Lines += len(lines)
+		if md, source := assembleBlock(TypeText, lines, true); strings.TrimSpace(md) != "" {
+			kept = append(kept, ParsedBlock{
+				BBox:     BoundingBox{Rect: b, NormCoords: [4]int{0, 0, NormGrid, NormGrid}, Type: TypeText, Confidence: 0.5},
+				Markdown: md, Source: source,
+			})
+		}
+	}
 	t.Total = time.Since(start)
 	return orderBlocks(kept), t, nil
 }
@@ -392,7 +432,10 @@ func assembleBlock(kind ElementType, lines []TextLine, recovered bool) (md, sour
 	}
 	switch kind {
 	case TypeTitle:
-		return "## " + paragraphText(lines), source
+		if t := paragraphText(lines); t != "" {
+			return "## " + t, source
+		}
+		return "", source
 	case TypeList:
 		return listText(lines), source
 	case TypeTable:

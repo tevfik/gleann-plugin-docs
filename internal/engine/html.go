@@ -3,11 +3,14 @@ package engine
 import (
 	"errors"
 	"fmt"
-	"html"
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	nethtml "golang.org/x/net/html"
 )
@@ -22,7 +25,31 @@ func extractHTMLFile(ob *outBudget, filePath string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("read html file %s: %w", filepath.Base(filePath), err)
 	}
-	return extractHTML(ob, strings.NewReader(decodeText(data, htmlCharset(data))))
+	return extractHTML(ob, strings.NewReader(htmlText(data)))
+}
+
+var (
+	// emptyElementRe matches an element without content in the short XML form, <title/>.
+	emptyElementRe = regexp.MustCompile(`<([A-Za-z][A-Za-z0-9:._-]*)((?:\s+[^\s=<>/"']+(?:\s*=\s*(?:"[^"]*"|'[^']*'))?)*)\s*/>`)
+	htmlVoid       = regexp.MustCompile(`^(?i:area|base|br|col|embed|hr|img|input|link|meta|param|source|track|wbr)$`)
+)
+
+// htmlText decodes an HTML or XHTML document. The HTML parser does not know the
+// short form of an empty element: after <title/> or <script src="x"/> it takes
+// the rest of the document for the title or the script. In XML documents such
+// elements are written out.
+func htmlText(data []byte) string {
+	text := decodeText(data, htmlCharset(data))
+	if !strings.HasPrefix(strings.TrimSpace(text), "<?xml") {
+		return text
+	}
+	return emptyElementRe.ReplaceAllStringFunc(text, func(m string) string {
+		name := emptyElementRe.FindStringSubmatch(m)[1]
+		if htmlVoid.MatchString(name) {
+			return m
+		}
+		return strings.TrimSuffix(m, "/>") + "></" + name + ">"
+	})
 }
 
 // ExtractHTML parses HTML from an io.Reader and converts it to Markdown.
@@ -64,6 +91,7 @@ type htmlConverter struct {
 	err       *error // first table error, shared with nested converters
 	buf       *mdBuilder
 	inPre     bool
+	inCell    bool // inside a table cell: a table in it becomes plain text
 	listStack []listState
 }
 
@@ -92,7 +120,7 @@ func (c *htmlConverter) walk(n *nethtml.Node) {
 			// Normalize whitespace in non-pre text
 			text = normalizeWhitespace(text)
 		}
-		c.buf.WriteString(html.UnescapeString(text))
+		c.buf.WriteString(text) // the parser has resolved the entities
 		return
 
 	case nethtml.ElementNode:
@@ -106,6 +134,9 @@ func (c *htmlConverter) walk(n *nethtml.Node) {
 
 		// Handle headings
 		if len(tag) == 2 && tag[0] == 'h' && tag[1] >= '1' && tag[1] <= '6' {
+			if isBlank(n) { // an anchor written as an empty heading
+				return
+			}
 			level := int(tag[1] - '0')
 			c.ensureNewline()
 			c.buf.WriteString(strings.Repeat("#", level) + " ")
@@ -128,19 +159,13 @@ func (c *htmlConverter) walk(n *nethtml.Node) {
 			c.buf.WriteString("---\n\n")
 
 		case "strong", "b":
-			c.buf.WriteString("**")
-			c.walkChildren(n)
-			c.buf.WriteString("**")
+			c.emphasis(n, "**")
 
 		case "em", "i":
-			c.buf.WriteString("*")
-			c.walkChildren(n)
-			c.buf.WriteString("*")
+			c.emphasis(n, "*")
 
 		case "del", "s", "strike":
-			c.buf.WriteString("~~")
-			c.walkChildren(n)
-			c.buf.WriteString("~~")
+			c.emphasis(n, "~~")
 
 		case "code":
 			if c.inPre {
@@ -163,7 +188,7 @@ func (c *htmlConverter) walk(n *nethtml.Node) {
 		case "blockquote":
 			c.ensureNewline()
 			inner := newMDBuilderOn(c.buf.ob)
-			innerConv := &htmlConverter{err: c.err, buf: inner, inPre: c.inPre}
+			innerConv := &htmlConverter{err: c.err, buf: inner, inPre: c.inPre, inCell: c.inCell}
 			innerConv.walkChildren(n)
 			lines := strings.Split(strings.TrimSpace(inner.String()), "\n")
 			inner.Discard()
@@ -197,7 +222,7 @@ func (c *htmlConverter) walk(n *nethtml.Node) {
 			c.ensureNewline()
 			c.buf.WriteString(indent + prefix)
 			itemBuf := newMDBuilderOn(c.buf.ob)
-			itemConv := &htmlConverter{err: c.err, buf: itemBuf, inPre: c.inPre, listStack: c.listStack}
+			itemConv := &htmlConverter{err: c.err, buf: itemBuf, inPre: c.inPre, inCell: c.inCell, listStack: c.listStack}
 			itemConv.walkChildren(n)
 			item := strings.TrimSpace(itemBuf.String())
 			itemBuf.Discard()
@@ -206,7 +231,7 @@ func (c *htmlConverter) walk(n *nethtml.Node) {
 		case "a":
 			href := getAttr(n, "href")
 			linkText := newMDBuilderOn(c.buf.ob)
-			textConv := &htmlConverter{err: c.err, buf: linkText, inPre: c.inPre}
+			textConv := &htmlConverter{err: c.err, buf: linkText, inPre: c.inPre, inCell: c.inCell}
 			textConv.walkChildren(n)
 			txt := strings.TrimSpace(linkText.String())
 			linkText.Discard()
@@ -231,10 +256,40 @@ func (c *htmlConverter) walk(n *nethtml.Node) {
 			c.renderTable(n)
 			c.buf.WriteString("\n\n")
 
+		case "div", "section", "article", "main", "header", "footer", "nav", "aside", "address", "center",
+			"figure", "figcaption", "dl", "dt", "dd", "form", "fieldset", "legend", "details", "summary", "option":
+			// Blocks start on a line of their own; as inline text their words ran together.
+			c.ensureNewline()
+			c.walkChildren(n)
+			c.ensureNewline()
+
 		default:
 			c.walkChildren(n)
 		}
 	}
+}
+
+func (c *htmlConverter) emphasis(n *nethtml.Node, mark string) {
+	if isBlank(n) {
+		c.walkChildren(n)
+		return
+	}
+	c.buf.WriteString(mark)
+	c.walkChildren(n)
+	c.buf.WriteString(mark)
+}
+
+// isBlank reports an element without text or pictures.
+func isBlank(n *nethtml.Node) bool {
+	for ch := n.FirstChild; ch != nil; ch = ch.NextSibling {
+		switch {
+		case ch.Type == nethtml.TextNode && strings.TrimSpace(ch.Data) != "":
+			return false
+		case ch.Type == nethtml.ElementNode && (ch.Data == "img" || !isBlank(ch)):
+			return false
+		}
+	}
+	return true
 }
 
 func (c *htmlConverter) walkChildren(n *nethtml.Node) {
@@ -250,45 +305,101 @@ func (c *htmlConverter) ensureNewline() {
 	}
 }
 
+// Limits of HTML itself for the columns and rows one cell covers.
+const (
+	maxHTMLColspan = 1000
+	maxHTMLRowspan = 65534
+)
+
 func (c *htmlConverter) renderTable(tableNode *nethtml.Node) {
-	var rows [][]string
-	held := 0 // cell text kept in rows, charged until the table is written
-	var findRows func(*nethtml.Node)
-	findRows = func(n *nethtml.Node) {
-		if n.Type == nethtml.ElementNode && strings.ToLower(n.Data) == "tr" {
-			var row []string
-			for cell := n.FirstChild; cell != nil; cell = cell.NextSibling {
-				if cell.Type == nethtml.ElementNode {
-					tag := strings.ToLower(cell.Data)
-					if tag == "td" || tag == "th" {
-						cellBuf := newMDBuilderOn(c.buf.ob)
-						cellConv := &htmlConverter{err: c.err, buf: cellBuf}
-						cellConv.walkChildren(cell)
-						// In markdown table cells, replace newlines and pipes
-						cellText := strings.TrimSpace(cellBuf.String())
-						cellBuf.Discard()
-						if err := c.buf.ob.take(len(cellText)); err == nil { // the kept cell text is charged until the table is written
-							held += len(cellText)
-						}
-						cellText = strings.ReplaceAll(cellText, "|", "\\|")
-						cellText = strings.ReplaceAll(cellText, "\n", " ")
-						row = append(row, cellText)
-					}
-				}
-			}
-			if len(row) > 0 {
-				rows = append(rows, row)
-			}
-			return
-		}
-		for ch := n.FirstChild; ch != nil; ch = ch.NextSibling {
-			findRows(ch)
+	for ch := tableNode.FirstChild; ch != nil; ch = ch.NextSibling {
+		if ch.Type == nethtml.ElementNode && ch.Data == "caption" {
+			c.walkChildren(ch)
+			c.buf.WriteString("\n\n")
 		}
 	}
-	findRows(tableNode)
+	if !c.inCell && isLayoutTable(tableNode) {
+		eachRow(tableNode, func(tr *nethtml.Node) bool {
+			for _, cell := range rowCells(tr) {
+				c.ensureNewline()
+				c.walkChildren(cell)
+				c.buf.WriteString("\n\n")
+			}
+			return c.buf.ob.stickyErr() == nil
+		}, nil)
+		return
+	}
+
+	var rows [][]string
+	held := 0              // cell text kept in rows, charged until the table is written
+	below := map[int]int{} // column -> rows a cell further up still covers (rowspan)
+	charge := func(n int) bool {
+		if c.buf.ob.take(n) != nil {
+			return false
+		}
+		held += n
+		return true
+	}
+	eachRow(tableNode, func(tr *nethtml.Node) bool {
+		var row []string
+		covered := func() bool { // step over columns covered from above
+			for below[len(row)] > 0 {
+				if below[len(row)]--; !charge(xlsxPadCost) {
+					return false
+				}
+				row = append(row, "")
+			}
+			return true
+		}
+		cells := rowCells(tr)
+		for _, cell := range cells {
+			cellBuf := newMDBuilderOn(c.buf.ob)
+			cellConv := &htmlConverter{err: c.err, buf: cellBuf, inCell: true}
+			cellConv.walkChildren(cell)
+			// In markdown table cells, replace newlines and pipes
+			cellText := strings.TrimSpace(cellBuf.String())
+			cellBuf.Discard()
+			colspan, rowspan := spanAttr(cell, "colspan", maxHTMLColspan), spanAttr(cell, "rowspan", maxHTMLRowspan)
+			if !covered() || !charge(len(cellText)+(colspan-1)*xlsxPadCost) {
+				return false
+			}
+			cellText = strings.ReplaceAll(cellText, "|", "\\|")
+			cellText = strings.ReplaceAll(cellText, "\n", " ")
+			for i := range colspan {
+				if rowspan > 1 {
+					below[len(row)] = rowspan - 1
+				}
+				if i > 0 {
+					cellText = ""
+				}
+				row = append(row, cellText)
+			}
+		}
+		for col, n := range below { // columns after the last cell
+			if n > 0 && col >= len(row) {
+				below[col]--
+			}
+		}
+		if len(cells) > 0 {
+			rows = append(rows, row)
+		}
+		return true
+	}, func() { clear(below) })
 	c.buf.ob.give(held)
 
-	if len(rows) == 0 {
+	if len(rows) == 0 || c.buf.ob.stickyErr() != nil {
+		return
+	}
+	if c.inCell { // a Markdown cell holds no table
+		for _, row := range rows {
+			for i, cell := range row {
+				if i > 0 {
+					c.buf.WriteString(" / ")
+				}
+				c.buf.WriteString(strings.ReplaceAll(cell, "\\|", "|"))
+			}
+			c.buf.WriteString("\n")
+		}
 		return
 	}
 
@@ -303,6 +414,67 @@ func (c *htmlConverter) renderTable(tableNode *nethtml.Node) {
 	}
 }
 
+// eachRow calls fn with the rows of a table, not those of tables inside it,
+// until it returns false; group is called at the start of each row group.
+func eachRow(n *nethtml.Node, fn func(tr *nethtml.Node) bool, group func()) bool {
+	for ch := n.FirstChild; ch != nil; ch = ch.NextSibling {
+		if ch.Type != nethtml.ElementNode || ch.Data == "table" {
+			continue
+		}
+		if ch.Data == "tr" {
+			if !fn(ch) {
+				return false
+			}
+			continue
+		}
+		if group != nil && (ch.Data == "thead" || ch.Data == "tbody" || ch.Data == "tfoot") {
+			group()
+		}
+		if !eachRow(ch, fn, group) {
+			return false
+		}
+	}
+	return true
+}
+
+func rowCells(tr *nethtml.Node) []*nethtml.Node {
+	var cells []*nethtml.Node
+	for ch := tr.FirstChild; ch != nil; ch = ch.NextSibling {
+		if ch.Type == nethtml.ElementNode && (ch.Data == "td" || ch.Data == "th") {
+			cells = append(cells, ch)
+		}
+	}
+	return cells
+}
+
+// isLayoutTable reports a table that only places content, as mails and old web
+// pages do: one that says so, or one with a single column that holds a table.
+func isLayoutTable(table *nethtml.Node) bool {
+	switch strings.ToLower(getAttr(table, "role")) {
+	case "presentation", "none":
+		return true
+	}
+	single := eachRow(table, func(tr *nethtml.Node) bool { return len(rowCells(tr)) <= 1 }, nil)
+	return single && holdsTable(table)
+}
+
+func holdsTable(n *nethtml.Node) bool {
+	for ch := n.FirstChild; ch != nil; ch = ch.NextSibling {
+		if ch.Type == nethtml.ElementNode && (ch.Data == "table" || holdsTable(ch)) {
+			return true
+		}
+	}
+	return false
+}
+
+func spanAttr(n *nethtml.Node, key string, limit int) int {
+	v, err := strconv.Atoi(strings.TrimSpace(getAttr(n, key)))
+	if err != nil {
+		return 1
+	}
+	return min(max(v, 1), limit)
+}
+
 func getAttr(n *nethtml.Node, key string) string {
 	for _, a := range n.Attr {
 		if strings.EqualFold(a.Key, key) {
@@ -315,17 +487,18 @@ func getAttr(n *nethtml.Node, key string) string {
 func normalizeWhitespace(s string) string {
 	words := strings.Fields(s)
 	if len(words) == 0 {
-		if len(s) > 0 && (s[0] == ' ' || s[0] == '\n' || s[0] == '\t') {
+		if s != "" {
 			return " "
 		}
 		return ""
 	}
 	res := strings.Join(words, " ")
-	if s[0] == ' ' || s[0] == '\n' || s[0] == '\t' {
+	// Any white space counts, a no-break space as well: "Price:&nbsp;<b>12</b>".
+	if r, _ := utf8.DecodeRuneInString(s); unicode.IsSpace(r) {
 		res = " " + res
 	}
-	if s[len(s)-1] == ' ' || s[len(s)-1] == '\n' || s[len(s)-1] == '\t' {
-		res = res + " "
+	if r, _ := utf8.DecodeLastRuneInString(s); unicode.IsSpace(r) {
+		res += " "
 	}
 	return res
 }
