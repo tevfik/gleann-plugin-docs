@@ -474,3 +474,17 @@ func TestRemoteStagesFollowTheSettings(t *testing.T) {
 		t.Errorf("environment stages = %v", got)
 	}
 }
+
+func TestInferBinaryIsASetting(t *testing.T) {
+	seed(t)
+	if _, on := Load().Env()[docparser.InferBinaryEnv]; on {
+		t.Fatal("binary tensors must be off by default")
+	}
+	// It does not change where pages go, so it needs no access token.
+	if w := putJSON(SettingsHandler(nil, nil), `{"values":{"infer_binary":true}}`); w.Code != http.StatusOK {
+		t.Fatalf("%d %s", w.Code, w.Body)
+	}
+	if c := Load(); !c.InferBinary || c.Env()[docparser.InferBinaryEnv] != "1" {
+		t.Errorf("config = %+v", c)
+	}
+}

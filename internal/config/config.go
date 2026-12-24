@@ -69,6 +69,7 @@ type Config struct {
 	InferTokenFile      string `json:"infer_token_file,omitempty"`
 	InferAuthHeader     string `json:"infer_auth_header,omitempty"`
 	InferAllowPlaintext bool   `json:"infer_allow_plaintext,omitempty"`
+	InferBinary         bool   `json:"infer_binary,omitempty"`
 	InferModelLayout    string `json:"infer_model_layout,omitempty"`
 	InferModelDet       string `json:"infer_model_det,omitempty"`
 	InferModelRec       string `json:"infer_model_rec,omitempty"`
@@ -358,6 +359,9 @@ func (c *Config) Env() map[string]string {
 		}
 		if c.InferAllowPlaintext {
 			env[docparser.InferAllowPlainEnv] = "1"
+		}
+		if c.InferBinary {
+			env[docparser.InferBinaryEnv] = "1"
 		}
 		for name, n := range map[string]int{docparser.InferTimeoutEnv: c.InferTimeout, docparser.InferMaxInflightEnv: c.InferMaxInflight, docparser.InferMaxResponseEnv: c.InferMaxResponseMB, docparser.InferIndraOrderLinesEnv: c.InferIndraOrderLines} {
 			if n > 0 {

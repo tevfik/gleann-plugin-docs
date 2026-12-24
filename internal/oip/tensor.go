@@ -159,12 +159,17 @@ func decodeResponse(body []byte, want []OutputSpec) ([]Tensor, error) {
 	if err := json.Unmarshal(body, &resp); err != nil {
 		return nil, fmt.Errorf("%w: the response is not valid JSON", ErrBadResponse)
 	}
+	return checkOutputs(resp.Outputs, want)
+}
+
+// checkOutputs picks the outputs named in want and checks them.
+func checkOutputs(outputs []wireOutput, want []OutputSpec) ([]Tensor, error) {
 	out := make([]Tensor, len(want))
 	for i, spec := range want {
 		var got *wireOutput
-		for k := range resp.Outputs {
-			if resp.Outputs[k].Name == spec.Name {
-				got = &resp.Outputs[k]
+		for k := range outputs {
+			if outputs[k].Name == spec.Name {
+				got = &outputs[k]
 				break
 			}
 		}

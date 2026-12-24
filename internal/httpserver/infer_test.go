@@ -54,7 +54,7 @@ func remoteServerAt(t *testing.T, url, token, fallback string) *Server {
 	} {
 		t.Setenv(k, v)
 	}
-	for _, k := range []string{docparser.InferStagesEnv, docparser.InferTokenFileEnv, docparser.InferAuthHeaderEnv, docparser.InferAllowPlainEnv,
+	for _, k := range []string{docparser.InferStagesEnv, docparser.InferTokenFileEnv, docparser.InferAuthHeaderEnv, docparser.InferAllowPlainEnv, docparser.InferBinaryEnv,
 		docparser.InferModelLayoutEnv, docparser.InferModelDetEnv, docparser.InferModelRecEnv, docparser.InferTimeoutEnv,
 		docparser.InferMaxInflightEnv, docparser.InferMaxResponseEnv} {
 		t.Setenv(k, "")

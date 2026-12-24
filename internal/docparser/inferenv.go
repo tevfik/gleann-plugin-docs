@@ -27,6 +27,7 @@ const (
 	InferModelLayoutEnv = "GLEANN_DOCS_INFER_MODEL_LAYOUT"
 	InferModelDetEnv    = "GLEANN_DOCS_INFER_MODEL_DET"
 	InferModelRecEnv    = "GLEANN_DOCS_INFER_MODEL_REC"
+	InferBinaryEnv      = "GLEANN_DOCS_INFER_BINARY" // tensors as raw bytes (oip.Options.Binary)
 	InferTimeoutEnv     = "GLEANN_DOCS_INFER_TIMEOUT"
 
 	// The Indra engine's stages: model names, the recogniser's character
@@ -113,6 +114,7 @@ type InferSettings struct {
 	Token          string // never logged
 	AuthHeader     string
 	AllowPlaintext bool
+	Binary         bool // raw values instead of numbers as text
 	Stages         []string
 	Models         map[string]string // stage -> model name; "" = default stem
 	Timeout        time.Duration
@@ -144,6 +146,10 @@ func InferSettingsFromEnv(lookup func(string) string) (*InferSettings, error) {
 	switch strings.ToLower(lookup(InferAllowPlainEnv)) {
 	case "1", "true", "yes", "on":
 		s.AllowPlaintext = true
+	}
+	switch strings.ToLower(strings.TrimSpace(lookup(InferBinaryEnv))) {
+	case "1", "true", "yes", "on":
+		s.Binary = true
 	}
 	var err error
 	if s.Stages, err = ParseStages(lookup(InferStagesEnv)); err != nil {
@@ -221,7 +227,7 @@ func (s *InferSettings) ModelName(stage string, p OCRProfile) string {
 // Client builds the connection to the server from the settings.
 func (s *InferSettings) Client() (*oip.Client, error) {
 	return oip.New(oip.Options{
-		BaseURL: s.URL, Token: s.Token, AuthHeader: s.AuthHeader, AllowPlaintext: s.AllowPlaintext,
+		BaseURL: s.URL, Token: s.Token, AuthHeader: s.AuthHeader, AllowPlaintext: s.AllowPlaintext, Binary: s.Binary,
 		Timeout: s.Timeout, MaxInflight: s.MaxInflight, MaxResponseBytes: int64(s.MaxResponseMB) << 20,
 	})
 }

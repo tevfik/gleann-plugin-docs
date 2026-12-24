@@ -25,6 +25,7 @@ import (
 //	GLEANN_DOCS_INFER_TOKEN_FILE     file holding the credential
 //	GLEANN_DOCS_INFER_AUTH_HEADER    header that carries it (default: Authorization: Bearer)
 //	GLEANN_DOCS_INFER_ALLOW_PLAINTEXT=1  allow http:// to another host with a credential
+//	GLEANN_DOCS_INFER_BINARY=1       tensors as raw bytes instead of JSON numbers
 //	GLEANN_DOCS_INFER_MODEL_LAYOUT / _DET / _REC   model names on the server
 //	GLEANN_DOCS_INFER_STAGES also takes indra_det, indra_rec, indra_order for the indra engine
 //	  (GLEANN_DOCS_INFER_MODEL_INDRA_DET / _REC / _ORDER, _INDRA_CLASSES, _INDRA_ORDER_LINES)
@@ -158,7 +159,7 @@ func (e *EIFDoclingEngine) InferenceStatus() map[string]any {
 	out := map[string]any{
 		"ready":          st.Ready,
 		"stages":         st.Stages,
-		"wire":           "json",
+		"wire":           r.Wire(),
 		"table_failures": e.tableFailures.Load(),
 		// What the remote stages are right now (the readiness probe's answer) and what an outage does.
 		// "remote" is ready, not_probed, or the kind of the outage: unreachable, unauthorized, redirect,

@@ -4,8 +4,12 @@
 package oiptest
 
 import (
+	"bytes"
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
+	"io"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -15,6 +19,8 @@ import (
 
 	"github.com/tevfik/gleann-plugin-docs/internal/oip"
 )
+
+const headerLength = "Inference-Header-Content-Length"
 
 // Model is one served model.
 type Model struct {
@@ -40,6 +46,8 @@ type Server struct {
 	NotReady atomic.Bool
 	// NoModelReady makes /v2/models/{n}/ready answer 404 (an older server).
 	NoModelReady atomic.Bool
+	// NoBinary makes the server ignore the binary tensor data extension.
+	NoBinary atomic.Bool
 	// Intercept, when set, sees every request first; returning true means it answered.
 	Intercept func(w http.ResponseWriter, r *http.Request) bool
 
@@ -215,17 +223,42 @@ func (s *Server) infer(w http.ResponseWriter, r *http.Request, m *Model) {
 			Shape    []int     `json:"shape"`
 			Datatype string    `json:"datatype"`
 			Data     []float32 `json:"data"`
+			Params   struct {
+				Size int `json:"binary_data_size"`
+			} `json:"parameters"`
 		} `json:"inputs"`
 		Outputs []struct {
 			Name string `json:"name"`
 		} `json:"outputs"`
+		Params struct {
+			Binary bool `json:"binary_data_output"`
+		} `json:"parameters"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	body, _ := io.ReadAll(r.Body)
+	head := body
+	if h := r.Header.Get(headerLength); h != "" && !s.NoBinary.Load() {
+		n, err := strconv.Atoi(h)
+		if err != nil || n < 0 || n > len(body) {
+			writeJSON(w, 400, map[string]any{"error": "bad " + headerLength})
+			return
+		}
+		head, body = body[:n], body[n:]
+	}
+	if err := json.Unmarshal(head, &req); err != nil {
 		writeJSON(w, 400, map[string]any{"error": "bad request: " + err.Error()})
 		return
 	}
 	in := map[string]oip.Tensor{}
 	for _, t := range req.Inputs {
+		if n := t.Params.Size; n > 0 {
+			if n > len(body) || n%4 != 0 {
+				writeJSON(w, 400, map[string]any{"error": "binary data is too short"})
+				return
+			}
+			t.Data = make([]float32, n/4)
+			_ = binary.Read(bytes.NewReader(body[:n]), binary.LittleEndian, t.Data)
+			body = body[n:]
+		}
 		if t.Datatype != "FP32" {
 			writeJSON(w, 400, map[string]any{"error": "only FP32"})
 			return
@@ -249,6 +282,7 @@ func (s *Server) infer(w http.ResponseWriter, r *http.Request, m *Model) {
 	for _, o := range req.Outputs {
 		want[o.Name] = true
 	}
+	var tail []byte
 	var b strings.Builder
 	b.WriteString(`{"model_name":"fake","outputs":[`)
 	first := true
@@ -268,6 +302,13 @@ func (s *Server) infer(w http.ResponseWriter, r *http.Request, m *Model) {
 			}
 			b.WriteString(strconv.Itoa(d))
 		}
+		if req.Params.Binary {
+			b.WriteString(`],"parameters":{"binary_data_size":` + strconv.Itoa(4*len(t.Data)) + `}}`)
+			for _, v := range t.Data {
+				tail = binary.LittleEndian.AppendUint32(tail, math.Float32bits(v))
+			}
+			continue
+		}
 		b.WriteString(`],"data":[`)
 		buf := make([]byte, 0, 16)
 		for i, v := range t.Data {
@@ -281,7 +322,11 @@ func (s *Server) infer(w http.ResponseWriter, r *http.Request, m *Model) {
 	}
 	b.WriteString(`]}`)
 	w.Header().Set("Content-Type", "application/json")
-	_, _ = w.Write([]byte(b.String()))
+	if req.Params.Binary {
+		w.Header().Set("Content-Type", "application/octet-stream")
+		w.Header().Set(headerLength, strconv.Itoa(b.Len()))
+	}
+	_, _ = w.Write(append([]byte(b.String()), tail...))
 }
 
 func writeJSON(w http.ResponseWriter, code int, v any) {

@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -74,6 +75,11 @@ type Options struct {
 	MaxInflight      int           // concurrent calls (default 4)
 	MaxResponseBytes int64         // cap of the computed response bound (default 256 MiB)
 
+	// Binary sends and asks for raw little-endian values after the JSON part (the
+	// binary data extension of KServe's Open Inference Protocol as NVIDIA Triton
+	// defines it) instead of numbers as text. Only for a server that supports it.
+	Binary bool
+
 	// RetryBase is the first backoff (default 200 ms; the second is four times it).
 	RetryBase time.Duration
 	// Transport replaces the HTTP transport (tests).
@@ -91,6 +97,7 @@ type Client struct {
 	timeout  time.Duration
 	maxResp  int64
 	retry    time.Duration
+	binary   bool
 	sem      chan struct{}
 	sleep    func(context.Context, time.Duration) error
 	now      func() time.Time
@@ -140,7 +147,7 @@ func New(o Options) (*Client, error) {
 	}
 	c := &Client{
 		base: u, token: o.Token, header: o.AuthHeader,
-		timeout: o.Timeout, maxResp: o.MaxResponseBytes, retry: o.RetryBase,
+		timeout: o.Timeout, maxResp: o.MaxResponseBytes, retry: o.RetryBase, binary: o.Binary,
 		sem:   make(chan struct{}, o.MaxInflight),
 		sleep: o.Sleep, now: time.Now,
 		jitterFn: func(d time.Duration) time.Duration { return d + rand.N(d/2+1) },
@@ -170,6 +177,9 @@ func sleepCtx(ctx context.Context, d time.Duration) error {
 
 // Host is host:port of the server, the only part of the address that is logged.
 func (c *Client) Host() string { return c.base.Host }
+
+// Binary reports whether tensors are sent as raw bytes.
+func (c *Client) Binary() bool { return c.binary }
 
 // MaxInflight is the number of calls that may run at once.
 func (c *Client) MaxInflight() int { return cap(c.sem) }
@@ -244,8 +254,9 @@ type reply struct {
 // roundTrip performs one request with the retry policy: it retries a dial error
 // (nothing was sent) and HTTP 429, 502, 503 and 504, at most maxAttempts times,
 // and nothing else. parent is the caller's context (a cancel is returned as it
-// is); call is parent with the per-call timeout.
-func (c *Client) roundTrip(parent, call context.Context, method, path string, body []byte, maxBody int64, retry bool) (*reply, error) {
+// is); call is parent with the per-call timeout. jsonLen > 0: the body is that
+// much JSON and then binary data.
+func (c *Client) roundTrip(parent, call context.Context, method, path string, body []byte, jsonLen int, maxBody int64, retry bool) (*reply, error) {
 	target := c.base.String()
 	target = strings.TrimRight(target, "/") + path
 	var lastErr error
@@ -262,6 +273,10 @@ func (c *Client) roundTrip(parent, call context.Context, method, path string, bo
 		req.Header.Set("User-Agent", "gleann-plugin-docs")
 		if body != nil {
 			req.Header.Set("Content-Type", "application/json")
+			if jsonLen > 0 {
+				req.Header.Set("Content-Type", "application/octet-stream")
+				req.Header.Set(headerLength, strconv.Itoa(jsonLen))
+			}
 		}
 		if c.token != "" {
 			if c.header == "" || strings.EqualFold(c.header, "Authorization") {
@@ -436,7 +451,7 @@ func (c *Client) release() { <-c.sem }
 // Ready asks GET /v2/health/ready. Any answer but 200 is ErrInferUnavailable.
 // It does not retry; the caller probes again later.
 func (c *Client) Ready(ctx context.Context) error {
-	_, err := c.roundTrip(ctx, ctx, http.MethodGet, "/v2/health/ready", nil, errBodyRead, false)
+	_, err := c.roundTrip(ctx, ctx, http.MethodGet, "/v2/health/ready", nil, 0, errBodyRead, false)
 	if err == nil {
 		return nil
 	}
@@ -450,7 +465,7 @@ func (c *Client) Ready(ctx context.Context) error {
 // ModelReady asks GET /v2/models/{name}/ready. A server without that
 // endpoint (404) is not an error; the metadata call decides then.
 func (c *Client) ModelReady(ctx context.Context, m ModelRef) error {
-	_, err := c.roundTrip(ctx, ctx, http.MethodGet, m.path()+"/ready", nil, errBodyRead, false)
+	_, err := c.roundTrip(ctx, ctx, http.MethodGet, m.path()+"/ready", nil, 0, errBodyRead, false)
 	var se *StatusError
 	switch {
 	case err == nil:
@@ -480,7 +495,7 @@ type Metadata struct {
 
 // ModelMetadata asks GET /v2/models/{name}[/versions/{v}].
 func (c *Client) ModelMetadata(ctx context.Context, m ModelRef) (*Metadata, error) {
-	r, err := c.roundTrip(ctx, ctx, http.MethodGet, m.path(), nil, metadataMax, false)
+	r, err := c.roundTrip(ctx, ctx, http.MethodGet, m.path(), nil, 0, metadataMax, false)
 	if err != nil {
 		var se *StatusError
 		if errors.As(err, &se) {
@@ -511,7 +526,14 @@ func (c *Client) Infer(ctx context.Context, m ModelRef, inputs []Tensor, outputs
 		names[i] = o.Name
 		total += int64(o.MaxElements)
 	}
-	body, err := encodeRequest(inputs, names)
+	var body []byte
+	var jsonLen int
+	var err error
+	if c.binary {
+		body, jsonLen, err = encodeBinary(inputs, names)
+	} else {
+		body, err = encodeRequest(inputs, names)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -523,7 +545,7 @@ func (c *Client) Infer(ctx context.Context, m ModelRef, inputs []Tensor, outputs
 	defer c.release()
 	call, cancel := context.WithTimeout(ctx, c.timeout)
 	defer cancel()
-	r, err := c.roundTrip(ctx, call, http.MethodPost, m.path()+"/infer", body, bound, true)
+	r, err := c.roundTrip(ctx, call, http.MethodPost, m.path()+"/infer", body, jsonLen, bound, true)
 	if err != nil {
 		if errors.Is(err, ErrResponseTooLarge) {
 			return nil, fmt.Errorf("model %q: %w (raise the response limit, or the server returns more than the request implies)", m.String(), err)
@@ -532,9 +554,12 @@ func (c *Client) Infer(ctx context.Context, m ModelRef, inputs []Tensor, outputs
 		if errors.As(err, &se) && se.Code == http.StatusRequestEntityTooLarge {
 			return nil, fmt.Errorf("model %q: the server refuses requests this large (HTTP 413); raise its body limit: %w", m.String(), err)
 		}
+		if c.binary && se != nil && slices.Contains(binaryRefused, se.Code) {
+			return nil, fmt.Errorf("model %q: %w (if the server does not support binary tensors, turn infer_binary / GLEANN_DOCS_INFER_BINARY off)", m.String(), err)
+		}
 		return nil, err
 	}
-	out, err := decodeResponse(r.body, outputs)
+	out, err := decodeReply(r, outputs)
 	if err != nil {
 		return nil, fmt.Errorf("model %q: %w", m.String(), err)
 	}

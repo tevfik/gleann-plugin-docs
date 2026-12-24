@@ -46,7 +46,7 @@ func ppocrEngine(t *testing.T, url, fallback, models string) *EIFDoclingEngine {
 	t.Setenv(envProfile, "")
 	t.Setenv("GLEANN_DOCLING_VLM", "0")
 	t.Setenv("GLEANN_DOCLING_FORCE_VLM", "")
-	for _, k := range []string{docparser.InferStagesEnv, docparser.InferAuthHeaderEnv, docparser.InferAllowPlainEnv,
+	for _, k := range []string{docparser.InferStagesEnv, docparser.InferAuthHeaderEnv, docparser.InferAllowPlainEnv, docparser.InferBinaryEnv,
 		docparser.InferModelLayoutEnv, docparser.InferModelDetEnv, docparser.InferModelRecEnv, docparser.InferTimeoutEnv,
 		docparser.InferMaxInflightEnv, docparser.InferMaxResponseEnv, docparser.InferTokenEnv, docparser.InferTokenFileEnv} {
 		t.Setenv(k, "")
@@ -281,7 +281,7 @@ func indraEngine(t *testing.T, url, fallback string) (*EIFDoclingEngine, string)
 	t.Setenv(envEngine, "indra")
 	t.Setenv("GLEANN_DOCLING_VLM", "0")
 	t.Setenv("GLEANN_DOCLING_FORCE_VLM", "")
-	for _, k := range []string{docparser.InferAuthHeaderEnv, docparser.InferAllowPlainEnv, docparser.InferTimeoutEnv,
+	for _, k := range []string{docparser.InferAuthHeaderEnv, docparser.InferAllowPlainEnv, docparser.InferBinaryEnv, docparser.InferTimeoutEnv,
 		docparser.InferMaxInflightEnv, docparser.InferMaxResponseEnv, docparser.InferTokenEnv, docparser.InferTokenFileEnv} {
 		t.Setenv(k, "")
 	}

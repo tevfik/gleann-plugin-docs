@@ -191,6 +191,14 @@ func (r *Remote) Model(stage string) string {
 // Host is host:port of the server.
 func (r *Remote) Host() string { return r.client.Host() }
 
+// Wire names the form tensors are sent in: "json" or "binary".
+func (r *Remote) Wire() string {
+	if r.client.Binary() {
+		return "binary"
+	}
+	return "json"
+}
+
 func (r *Remote) workers() int { return r.client.MaxInflight() }
 
 func (r *Remote) setRecClasses(n int) {

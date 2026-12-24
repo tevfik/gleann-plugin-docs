@@ -49,7 +49,7 @@ func useRemote(t *testing.T, url string) *EIFDoclingEngine {
 	t.Setenv(docparser.InferURLEnv, url)
 	t.Setenv(docparser.InferTokenFileEnv, keyFile)
 	t.Setenv(docparser.InferTokenEnv, "")
-	for _, k := range []string{docparser.InferStagesEnv, docparser.InferAuthHeaderEnv, docparser.InferAllowPlainEnv,
+	for _, k := range []string{docparser.InferStagesEnv, docparser.InferAuthHeaderEnv, docparser.InferAllowPlainEnv, docparser.InferBinaryEnv,
 		docparser.InferModelLayoutEnv, docparser.InferModelDetEnv, docparser.InferModelRecEnv,
 		docparser.InferTimeoutEnv, docparser.InferMaxInflightEnv, docparser.InferMaxResponseEnv} {
 		t.Setenv(k, "")
@@ -94,6 +94,37 @@ func TestRemoteEngineReadsAnImageWithoutONNXRuntime(t *testing.T) {
 	}
 	if !eng.ImageTextAvailable() || !eng.IsAvailable() {
 		t.Error("OCR must be reported as available")
+	}
+}
+
+// The same page read with tensors as text and as raw bytes gives the same document.
+func TestRemoteBinaryTensorsGiveTheSameDocument(t *testing.T) {
+	var docs []string
+	for _, wire := range []string{"json", "binary"} {
+		srv := oiptest.New(t, oiptest.Models())
+		eng := useRemote(t, srv.URL)
+		if wire == "binary" {
+			t.Setenv(docparser.InferBinaryEnv, "1")
+			eng = &EIFDoclingEngine{}
+			eng.initHybrid()
+			t.Cleanup(func() { _ = eng.Close() })
+		}
+		if got := eng.InferenceStatus()["wire"]; got != wire {
+			t.Fatalf("wire = %v, want %s", got, wire)
+		}
+		md, _, err := eng.Convert(context.Background(), png64(t))
+		if err != nil || !strings.Contains(md, oiptest.Text) {
+			t.Fatalf("%s: %q, %v", wire, md, err)
+		}
+		for _, rq := range srv.Requests() {
+			if rq.Method == http.MethodPost && (rq.Header.Get("Content-Type") == "application/octet-stream") != (wire == "binary") {
+				t.Errorf("%s: sent as %s", wire, rq.Header.Get("Content-Type"))
+			}
+		}
+		docs = append(docs, md)
+	}
+	if docs[0] != docs[1] {
+		t.Errorf("json: %q\nbinary: %q", docs[0], docs[1])
 	}
 }
 
