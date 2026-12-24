@@ -176,7 +176,7 @@ Returns the version, the protocol version, the supported extensions and where th
 ```json
 {
   "name": "gleann-plugin-docs",
-  "version": "1.10.0",
+  "version": "1.10.1",
   "schema_version": 2,
   "extensions": [".pdf", ".docx", ".doc", ".xlsx", ".xls", ".pptx", ".ppt", ".epub", ".html", ".htm", ".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp", ".webp", ".odt", ".ods", ".odp", ".rtf", ".csv", ".txt", ".md"],
   "capabilities": ["document-extraction"],

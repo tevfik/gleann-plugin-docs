@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [1.10.1] — 2026-12-24
+
 ### Added
 - **Binary tensors for a remote inference server (`infer_binary` / `GLEANN_DOCS_INFER_BINARY`):** page data travels as raw bytes instead of numbers as text, with servers that support the binary tensor data extension, such as NVIDIA Triton. For a 960 by 960 page the request shrinks from 30 to 11 MB and encoding and decoding take a small part of the time. Off by default; `/health` names the form in use as `wire`.
 
