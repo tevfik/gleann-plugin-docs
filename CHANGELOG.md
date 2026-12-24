@@ -28,6 +28,7 @@
 - **TIFF files with several pages** are read to the end, with page marks; only the first page was.
 - **Small labels, cut-outs and long receipts:** text is no longer lost because the whole image was taken for a picture, or its first and last lines for a page header and footer.
 - **Tables on PDF pages with a rotation entry** are rebuilt correctly; rows and the first column fell out of the table.
+- **Word: the heading styles of a template** ("Company Chapter" based on "Heading 1", or a style with an outline level) make headings; they came out as plain text, so the sections of such a document had no titles.
 - **Word:** footnotes and endnotes are kept, cells after a merged cell stay in their column, moved text appears once, a tracked style change no longer makes a heading, non-breaking hyphens are kept, and documents saved by Word on the web (`document2.xml`) open.
 - **PowerPoint:** slides are no longer skipped when the program that wrote the file does not name its links `rId...`.
 - **Excel:** `_x000D_` and similar codes are no longer shown in cells, nor are the reading hints of Japanese text typed into a cell.

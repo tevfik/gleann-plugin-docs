@@ -188,10 +188,19 @@ func headingLevelFromName(name string) int {
 }
 
 // parseHeadingStyles returns styleId -> heading level (1..6) from styles.xml.
+// Templates often have styles of their own for headings: such a style is a
+// heading because it is based on one or because it has an outline level. The
+// outline level 9 means body text and wins over the base style (Word's own
+// "TOC Heading" uses it). A style known not to be a heading has the level 0.
 func parseHeadingStyles(r io.Reader) map[string]int {
-	out := map[string]int{}
+	type style struct {
+		base    string
+		level   int // from the name
+		outline int // -1: not set
+	}
+	styles := map[string]*style{}
 	dec := xml.NewDecoder(r)
-	var curID string
+	var cur *style
 	for {
 		tok, err := dec.Token()
 		if err != nil {
@@ -199,30 +208,50 @@ func parseHeadingStyles(r io.Reader) map[string]int {
 		}
 		switch e := tok.(type) {
 		case xml.StartElement:
-			switch e.Name.Local {
-			case "style":
-				curID = ""
+			if e.Name.Local == "style" {
+				cur = &style{outline: -1}
 				for _, a := range e.Attr {
 					if a.Name.Local == "styleId" {
-						curID = a.Value
+						styles[a.Value] = cur
 					}
 				}
+				continue
+			}
+			if cur == nil {
+				continue
+			}
+			switch val := attrVal(e); e.Name.Local {
 			case "name":
-				if curID == "" {
-					continue
-				}
-				for _, a := range e.Attr {
-					if a.Name.Local == "val" {
-						if lvl := headingLevelFromName(a.Value); lvl > 0 {
-							out[curID] = lvl
-						}
-					}
+				cur.level = headingLevelFromName(val)
+			case "basedOn":
+				cur.base = val
+			case "outlineLvl":
+				if n, err := strconv.Atoi(val); err == nil && n >= 0 {
+					cur.outline = n
 				}
 			}
 		case xml.EndElement:
 			if e.Name.Local == "style" {
-				curID = ""
+				cur = nil
 			}
+		}
+	}
+	out := map[string]int{}
+	for id, st := range styles {
+		// The steps are limited: a damaged file can have styles based on each other.
+		for steps := 0; st != nil && steps < 20; steps++ {
+			if st.level > 0 {
+				out[id] = st.level
+				break
+			}
+			if st.outline >= 0 {
+				out[id] = 0
+				if st.outline < 9 {
+					out[id] = clampHeadingLevel(st.outline + 1)
+				}
+				break
+			}
+			st = styles[st.base]
 		}
 	}
 	return out

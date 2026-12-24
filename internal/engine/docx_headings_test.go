@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -112,5 +113,25 @@ func TestDocxHeadingLevels1To6Unchanged(t *testing.T) {
 		if !strings.Contains(md, want) || strings.Contains(md, "#"+want) {
 			t.Fatalf("level %d: want %q, got %q", lvl, want, md)
 		}
+	}
+}
+
+// TestHeadingStylesOfTemplates: a template's own heading styles are headings
+// because of the style they are based on or their outline level.
+func TestHeadingStylesOfTemplates(t *testing.T) {
+	const w = `xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"`
+	got := parseHeadingStyles(strings.NewReader(`<w:styles ` + w + `>
+<w:style w:styleId="Normal"><w:name w:val="Normal"/></w:style>
+<w:style w:styleId="Balk1"><w:name w:val="heading 1"/><w:basedOn w:val="Normal"/><w:pPr><w:outlineLvl w:val="0"/></w:pPr></w:style>
+<w:style w:styleId="Kurumsal"><w:name w:val="Kurumsal Bölüm"/><w:basedOn w:val="Balk1"/></w:style>
+<w:style w:styleId="Alt"><w:name w:val="Kurumsal Alt"/><w:basedOn w:val="Kurumsal"/><w:pPr><w:outlineLvl w:val="1"/></w:pPr></w:style>
+<w:style w:styleId="Madde"><w:name w:val="Madde"/><w:basedOn w:val="Normal"/><w:pPr><w:outlineLvl w:val="2"/></w:pPr></w:style>
+<w:style w:styleId="TBal"><w:name w:val="TOC Heading"/><w:basedOn w:val="Balk1"/><w:pPr><w:outlineLvl w:val="9"/></w:pPr></w:style>
+<w:style w:styleId="A"><w:name w:val="a"/><w:basedOn w:val="B"/></w:style>
+<w:style w:styleId="B"><w:name w:val="b"/><w:basedOn w:val="A"/></w:style>
+</w:styles>`))
+	want := map[string]int{"Balk1": 1, "Kurumsal": 1, "Alt": 2, "Madde": 3, "TBal": 0}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("parseHeadingStyles = %v, want %v", got, want)
 	}
 }
