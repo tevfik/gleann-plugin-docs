@@ -3,12 +3,14 @@ package parser
 import (
 	"encoding/json"
 	"fmt"
+	"path/filepath"
 	"regexp"
 	"strings"
 )
 
 var (
 	headingRe     = regexp.MustCompile(`^(#{1,6})\s+(.+)$`)
+	headingLineRe = regexp.MustCompile(`^#{1,6}(?:\s|$)`)
 	numberedRe    = regexp.MustCompile(`^(\d+(?:\.\d+)*)\s+`)
 	figureTableRe = regexp.MustCompile(`^(?i)(Figure|Table)\s+\d+`)
 )
@@ -41,6 +43,9 @@ type PluginResult struct {
 	Edges    []Edge `json:"edges"`
 	Markdown string `json:"markdown"`
 	Backend  string `json:"backend,omitempty"`
+	// PageMarks says that the plugin wrote the page marks in the text itself (ParseMarkedDocument), so gleann can
+	// trust every line that reads like one.
+	PageMarks bool `json:"page_marks,omitempty"`
 }
 
 type headingInfo struct {
@@ -49,8 +54,31 @@ type headingInfo struct {
 	title   string
 }
 
-// ParseDocument parses Markdown into graph-ready nodes and edges.
+// ParseDocument parses Markdown into graph-ready nodes and edges. A line that reads like a page mark is text of the
+// document.
 func ParseDocument(markdown, sourcePath, docFormat string, pageCount int) *PluginResult {
+	return parseDocument(markdown, sourcePath, docFormat, pageCount, false)
+}
+
+// ParseMarkedDocument is ParseDocument for Markdown whose pages the engine marked (PageMark). The marks are not words
+// of the document, and one right before a heading goes to the section that the heading starts, which begins on that
+// page; the markdown of the result is unchanged.
+func ParseMarkedDocument(markdown, sourcePath, docFormat string, pageCount int) *PluginResult {
+	res := parseDocument(markdown, sourcePath, docFormat, pageCount, true)
+	res.PageMarks = true
+	return res
+}
+
+// FormatOf is the format of a file by its name, as the Document node names it: "pdf" for "Report.PDF".
+func FormatOf(name string) string {
+	return strings.TrimPrefix(strings.ToLower(filepath.Ext(name)), ".")
+}
+
+func parseDocument(markdown, sourcePath, docFormat string, pageCount int, marked bool) *PluginResult {
+	unmarked := func(s string) string { return s }
+	if marked {
+		unmarked = WithoutPageMarks
+	}
 	markdown = LinkifyURLs(markdown)
 	lines := strings.Split(markdown, "\n")
 	var nodes []Node
@@ -83,7 +111,7 @@ func ParseDocument(markdown, sourcePath, docFormat string, pageCount int) *Plugi
 		}
 	}
 
-	plain := WithoutPageMarks(markdown) // page marks are not the title, the summary or words of the document
+	plain := unmarked(markdown) // page marks are not the title, the summary or words of the document
 	docTitle := inferTitle(plain, headings)
 	docSummary := extractSummary(plain, 200)
 
@@ -134,10 +162,26 @@ func ParseDocument(markdown, sourcePath, docFormat string, pageCount int) *Plugi
 	var parentStack []stackItem
 	childCounters := make(map[string]int)
 
+	// body is the text of lines[start:end] with the marks carried over from the lines before its heading in front;
+	// the marks at its own end are carried on to the next heading.
+	carried := ""
+	body := func(start, end int) string {
+		part, front := lines[start:end], carried
+		carried = ""
+		if marked && end < len(lines) {
+			part, carried = trailingMarks(part)
+		}
+		text := strings.TrimSpace(strings.Join(part, "\n"))
+		if front != "" && text != "" {
+			front += "\n\n"
+		}
+		return front + text
+	}
+
 	// Text before the first heading (title page, abstract, revision table)
 	// belongs to the document; keep it as a level-0 section instead of
 	// dropping it.
-	if pre := strings.TrimSpace(strings.Join(lines[:headings[0].lineIdx], "\n")); pre != "" {
+	if pre := body(0, headings[0].lineIdx); pre != "" {
 		preID := secID(sourcePath, "pre")
 		nodes = append(nodes, Node{
 			Type: "Section",
@@ -146,7 +190,7 @@ func ParseDocument(markdown, sourcePath, docFormat string, pageCount int) *Plugi
 				"heading":  docTitle,
 				"level":    0,
 				"content":  pre,
-				"summary":  extractSummary(WithoutPageMarks(pre), 200),
+				"summary":  extractSummary(unmarked(pre), 200),
 				"doc_path": sourcePath,
 			},
 		})
@@ -159,10 +203,7 @@ func ParseDocument(markdown, sourcePath, docFormat string, pageCount int) *Plugi
 		if idx+1 < len(headings) {
 			contentEnd = headings[idx+1].lineIdx
 		}
-		content := ""
-		if contentStart <= contentEnd && contentStart <= len(lines) {
-			content = strings.TrimSpace(strings.Join(lines[contentStart:contentEnd], "\n"))
-		}
+		content := body(contentStart, contentEnd)
 
 		for len(parentStack) > 0 && parentStack[len(parentStack)-1].level >= h.level {
 			parentStack = parentStack[:len(parentStack)-1]
@@ -191,7 +232,7 @@ func ParseDocument(markdown, sourcePath, docFormat string, pageCount int) *Plugi
 				"heading":  h.title,
 				"level":    h.level,
 				"content":  content,
-				"summary":  extractSummary(WithoutPageMarks(content), 200),
+				"summary":  extractSummary(unmarked(content), 200),
 				"doc_path": sourcePath,
 			},
 		}
@@ -253,7 +294,11 @@ func extractSummary(text string, maxChars int) string {
 	paragraphs := strings.Split(text, "\n\n")
 	for _, p := range paragraphs {
 		trimmed := strings.TrimSpace(p)
-		if trimmed != "" && !strings.HasPrefix(trimmed, "#") && !strings.HasPrefix(trimmed, "<!--") {
+		for headingLineRe.MatchString(trimmed) { // the text may follow its heading without a blank line
+			_, rest, _ := strings.Cut(trimmed, "\n")
+			trimmed = strings.TrimSpace(rest)
+		}
+		if trimmed != "" && !strings.HasPrefix(trimmed, "<!--") {
 			if len(trimmed) > maxChars {
 				lastSpace := strings.LastIndex(trimmed[:maxChars], " ")
 				if lastSpace > 0 {

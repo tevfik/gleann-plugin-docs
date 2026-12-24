@@ -199,6 +199,10 @@ func (r *Remote) Wire() string {
 	return "json"
 }
 
+// BinaryRefused reports that binary tensors are configured but the server
+// refuses them, so that JSON is in use.
+func (r *Remote) BinaryRefused() bool { return r.client.BinaryRefused() }
+
 func (r *Remote) workers() int { return r.client.MaxInflight() }
 
 func (r *Remote) setRecClasses(n int) {

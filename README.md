@@ -153,23 +153,23 @@ There are no command-line flags for these. Work is split into two classes, each 
 - **heavy**: `.pdf`, images (`.png .jpg .jpeg .tif .tiff .bmp .webp`), the formats that go through LibreOffice or anydoc (`.doc .ppt .odt .ods .odp .rtf`) and `.xls` (its native reader can fall back to LibreOffice). Also `.docx`, `.pptx` and `.epub` while OCR or the VLM is enabled on this server (they read every embedded picture then).
 - **light**: everything else (`.xlsx .html .htm .csv .txt .md`, and `.docx .pptx .epub` while neither OCR nor the VLM is enabled).
 
-The class is decided from the file extension and the server's OCR/VLM configuration (the same answer as `IsAvailable`, taken without waiting for a model run) before a slot is taken. There are no per-request options. `/health` reports `max_concurrency` (heavy + light) and `concurrency` with `max_concurrency`, `max_queue`, `running` and `queued` for each class.
+The class is decided from the file extension and the server's OCR/VLM configuration (the same answer as `IsAvailable`, taken without waiting for a model run) before a slot is taken. There are no per-request options. `/health` reports `max_concurrency` (heavy + light) and `concurrency` with `max_concurrency`, `max_queue`, `running`, `queued` and `uploading` (requests that hold a ticket while their file is still arriving) for each class.
 
-- A request takes a ticket of its class as soon as the file part's headers have been read (running + waiting at most `MAX_<class> + <class>_QUEUE`). With no ticket free it gets `429 Too Many Requests` at once, before the file body is read; a full heavy queue never refuses a light request and the other way round.
+- A request takes a ticket of its class when the first 64 KiB of the file (or all of a smaller file) have arrived (uploading + running + waiting at most `MAX_<class> + <class>_QUEUE`), so connections that announce a file and send next to nothing cannot fill a class. With no ticket free it gets `429 Too Many Requests` at once, before the file body is read; a full heavy queue never refuses a light request and the other way round.
 - It then uploads (bounded by the 256 MB cap) and waits for a run slot of its class in arrival order. The upload is read in full before the wait, so a client that disconnects while queued is noticed and its seat is released; its conversion never starts. A client that stalls is aborted with `408` after the idle timeout and releases its ticket.
 - `Retry-After` (seconds, always 1..60) is on every 429 and every 503: the class's queue position / the class's concurrency x the class's recent median conversion time. A 503 written before the class is known (shutdown, no engine) uses the longer of the two estimates.
 - On SIGINT/SIGTERM, waiting requests that have not started get `503` with `Retry-After`, and no new conversion starts during the grace period; running ones finish.
 
 Worst-case resources per instance: each upload is written once, straight into the plugin's per-user temp directory (never into the system temp directory), so disk is up to (`MAX_HEAVY + HEAVY_QUEUE + MAX_LIGHT + LIGHT_QUEUE`) x 256 MB. At the defaults on a 16-core host that is (2 + 8 + 8 + 8) x 256 MB = 26 x 256 MB = 6.5 GiB. RAM is only the running conversions: up to (`MAX_HEAVY + MAX_LIGHT`) x (per-conversion caps: 64 MiB Markdown budget plus the builder's copies and the zip data being read, up to 1 GiB of zip data; see the limits above), 10 conversions at the defaults on a 16-core host. Heavy conversions also hold page images and, with the VLM, model state, so lower `GLEANN_DOCS_MAX_HEAVY` first, and `GLEANN_DOCS_MAX_LIGHT` on small machines.
 
-`/convert` answers 413 for an input over a limit, 422 for a document that cannot be read (a truncated or garbage PDF, an encrypted PDF, a bad zip, a damaged part of an Office file; a page or picture the inference stage refuses (400, 413, 415, 422); or a missing `file` field), 500 for a failure of the service itself (a VLM that cannot load, a full disk, a crashed `pdftoppm`, a local model that fails to run), 503 for an unavailable or failing inference server (a 5xx, an answer that does not match the request) and when the format needs a backend this install lacks (scanned PDF without OCR, `.odt` or `.doc` with neither anydoc nor LibreOffice), 504 when the request deadline passes, 400 for an unsupported extension.
+`/convert` answers 413 for an input over a limit, 422 for a document that cannot be read (a truncated or garbage PDF, an encrypted PDF, a bad zip, a damaged part of an Office file; a page or picture the inference stage refuses (400, 413, 415, 422); or a missing `file` field), 500 for a failure of the service itself (a VLM that cannot load, a full disk, a crashed `pdftoppm`, a local model that fails to run), 503 for an unavailable or failing inference server (a 5xx, an answer that does not match the request) and when the format needs a backend this install lacks (scanned PDF without OCR, `.odt` or `.doc` with neither anydoc nor LibreOffice; an `.xls` that is damaged is 422 there too), 504 when the request deadline passes, 400 for an unsupported extension.
 
 A conversion that is cancelled (the client disconnected, or the plugin is shutting down) answers 503 (with `Retry-After`) and an empty body, also when the cancelled child process (pdftotext, pdftoppm, LibreOffice, anydoc) reports a failure; it is never 422 or 500. A timeout answers 504. An image whose decoder panics is 422; an image over the pixel budget is 413.
 
 Temporary files live in `<temp dir>/gleann-plugin-docs-<uid>/<port>/` (the user name replaces the uid on Windows); the plugin empties the port directory at startup and when it shuts down. The per-user root must be a real directory owned by the current user and not writable by group or others; otherwise the plugin logs it, uses the system temp directory and skips the cleanup of leftovers from earlier versions (which only ever removes plain files and directories with this plugin's own names, never symbolic links). On SIGINT/SIGTERM it lets running conversions finish for `GLEANN_PLUGIN_STOP_GRACE` (default 10 s, as gleann uses) minus one second, then cancels them.
 
 ### `GET /health`
-Returns the plugin status and which backends are really usable, for example `{"status": "ok", "plugin": "gleann-plugin-docs", "backends": {"docling-vlm": false, "onnx-docparser": true, "pdftotext": true, "pdftoppm": true, "libreoffice": false, "anydoc": true}, "missing": []}`. `missing` lists the formats that fail for want of a backend. `pid`, `busy` (conversions running now), `served` and `failed` (conversions since the start) show a long-running plugin's state. The status stays `ok` while the process runs. `/health` only reports state: it does not wait for a model run in progress (the VLM then counts as usable). When a remote inference server is configured (see below) `backends` also has `"remote-inference"` and the answer gains an `inference` object (`ready`, the `stages` and whether each runs `local` or `remote`, `wire` (`json` or `binary`), `reason` while not ready, `checked_s_ago`, `table_failures`, and `status`, `stage_state` and `remote` (`ready`, `not_probed` or the kind of the outage, from the readiness probe), `fallback`: `local` or `error`, and with `local` `fallback_ready` and, while not ready, `fallback_missing` with the file names, see `infer_fallback`); it never shows the address, the key, a directory or anything the server said.
+Returns the plugin status and which backends are really usable, for example `{"status": "ok", "plugin": "gleann-plugin-docs", "backends": {"docling-vlm": false, "onnx-docparser": true, "pdftotext": true, "pdftoppm": true, "libreoffice": false, "anydoc": true}, "missing": []}`. `missing` lists the formats that fail for want of a backend. `pid`, `busy` (conversions running now), `served` and `failed` (conversions since the start) show a long-running plugin's state. The status stays `ok` while the process runs. `ready` is `false` only when no document can be converted (the plugin is shutting down); a missing backend does not change it. `config_error` is there when the settings file, or a value in it, is not used, and says why (the log has the same text at start-up, with addresses). `/health` only reports state: it does not wait for a model run in progress (the VLM then counts as usable). When a remote inference server is configured (see below) `backends` also has `"remote-inference"` and the answer gains an `inference` object (`ready`, the `stages` and whether each runs `local` or `remote`, `wire` (`json` or `binary`), `binary_refused` when `infer_binary` is on but the server only takes JSON, `reason` while not ready, `checked_s_ago`, `table_failures`, and `status`, `stage_state` and `remote` (`ready`, `not_probed` or the kind of the outage, from the readiness probe), `fallback`: `local` or `error`, and with `local` `fallback_ready` and, while not ready, `fallback_missing` with the file names, see `infer_fallback`); it never shows the address, the key, a directory or anything the server said.
 
 ### `GET /info`
 Returns the version, the protocol version, the supported extensions and where the settings form is:
@@ -192,7 +192,12 @@ Extracts structured hierarchy from a document.
 curl -F "file=@/path/to/report.pdf" http://localhost:<port>/convert
 ```
 With the header `X-Gleann-Page-Marks: 1`, which gleann sends, the text of each PDF page starts with a line
-`--- Page N ---`, from which gleann takes the page number of every passage. Pages without text get no line.
+`--- Page N ---`, from which gleann takes the page number of every passage. Pages without text get no line. The answer
+then has `"page_marks": true` next to `nodes`, `edges` and `markdown`; without that field (every other format, or no
+header) such a line is text of the document. In a marked PDF, a line of its own text that reads like a mark is
+written with a backslash in front (`\--- Page 7 ---`), which Markdown shows as the same line. In the sections of
+`nodes`, the mark right before a heading is at the start of the section that the heading opens; `markdown` keeps the
+page order.
 
 **Response:**
 ```json
@@ -255,10 +260,10 @@ gleann-plugin-docs config set infer_token -          # reads the key from standa
 | `infer_url` / `GLEANN_DOCS_INFER_URL` | empty | server address (`http://` or `https://`, an optional path prefix, no user name, query or fragment). Empty: every model runs locally, exactly as before |
 | `infer_stages` / `GLEANN_DOCS_INFER_STAGES` | `layout,det,rec` | which stages run remotely: `layout`, `det`, `rec` for the PP-OCR parser, `indra_det`, `indra_rec`, `indra_order` for the Indra engine (see below), comma separated. The others run locally, so `det,rec` keeps page layout on this machine. The Indra stages are never in the default |
 | `infer_token` / `GLEANN_DOCS_INFER_TOKEN` | empty | the key, sent as `Authorization: Bearer <key>` |
-| `infer_token_file` / `GLEANN_DOCS_INFER_TOKEN_FILE` | empty | a file holding the key (a systemd credential, a mounted secret); preferred over `infer_token` |
+| `infer_token_file` / `GLEANN_DOCS_INFER_TOKEN_FILE` | empty | a file holding the key (a systemd credential, a mounted secret); preferred over `infer_token`. Saved in the settings file it is used for the saved `infer_url` only |
 | `infer_auth_header` / `GLEANN_DOCS_INFER_AUTH_HEADER` | `Authorization` | another header to carry the key as is (not `Host`, `Content-*`, `Inference-*` and the like) |
 | `infer_allow_plaintext` / `GLEANN_DOCS_INFER_ALLOW_PLAINTEXT` | off | allow `http://` to a host that is not this machine when a key is set (the key and the page images then cross the network in clear) |
-| `infer_binary` / `GLEANN_DOCS_INFER_BINARY` | off | send and receive tensors as raw bytes after the JSON part (the binary tensor data extension of NVIDIA Triton) instead of numbers as text; much faster for whole pages, only for a server that supports it |
+| `infer_binary` / `GLEANN_DOCS_INFER_BINARY` | off | send and receive tensors as raw bytes after the JSON part (the binary tensor data extension of NVIDIA Triton) instead of numbers as text; much faster for whole pages, only for a server that supports it. A call that the server refuses in this form is sent again as JSON; after two such calls in a row the plugin stays with JSON until it restarts and says so in the log and `/health` |
 | `infer_model_layout`, `infer_model_det`, `infer_model_rec` / `GLEANN_DOCS_INFER_MODEL_LAYOUT`, `_DET`, `_REC` | `layout_publaynet`, `ppocrv5_mobile_det`, `ppocrv5_latin_rec` | model names on the server, optionally `name@version` |
 | `infer_model_indra_det`, `infer_model_indra_rec`, `infer_model_indra_order` / `GLEANN_DOCS_INFER_MODEL_INDRA_DET`, `_REC`, `_ORDER` | `indra_det`, `indra_rec`, `indra_order` | Indra model names on the server, optionally `name@version` |
 | `infer_indra_classes` / `GLEANN_DOCS_INFER_INDRA_CLASSES` | `auto` | the remote Indra recogniser's character set: `auto` (by the class count the server declares), `full` or `tr-en` |
@@ -269,6 +274,8 @@ gleann-plugin-docs config set infer_token -          # reads the key from standa
 | `infer_max_response_mb` / `GLEANN_DOCS_INFER_MAX_RESPONSE_MB` | 256 | upper limit on one response (1 to 4096) |
 
 All of them are in the config file, the TUI ("Remote inference") and the settings API. Changes apply after a restart.
+The other `infer_*` settings of the file also apply when the address comes from `GLEANN_DOCS_INFER_URL`, a key file
+included; only a key saved in the file is not used then unless the file names the same address.
 
 **When the server is unavailable (`infer_fallback`).** A remote stage whose call fails after its retries because the
 server is down, unreachable, not ready, refuses the key, no longer serves the model or does not match what the plugin
@@ -370,7 +377,8 @@ declares and what is needed. Models with fixed input sizes (for example a detect
   every page failed.
 - A call is retried at most twice, and only after a connection error before any response or on HTTP 429, 502, 503 or
   504 (backoff 200 ms then 800 ms, `Retry-After` honoured up to 5 s, never past the call's deadline). Nothing else is
-  retried. After a call fails every attempt, later calls fail at once until a probe succeeds.
+  retried, except a refused binary call, once as JSON (see `infer_binary`). After a call fails every attempt, later
+  calls fail at once until a probe succeeds.
 - Calls follow the request's own deadline and cancellation. A response is read through a limit computed from the
   request (the values it may carry, at 32 bytes each, plus 64 KiB, and never more than `infer_max_response_mb`).
 - Redirects are never followed, because they would resend the page and, with a custom header, the key. TLS 1.2 or
@@ -394,7 +402,8 @@ same and print the notice.
 time, and the binary needs cgo for other reasons. What changes is what has to be installed: with all three stages
 remote the plugin never loads ONNX Runtime and needs no `.onnx` file, only the 1.6 KB character list (downloaded with
 the other models, or embedded with `-tags embedmodels`); a stage left local still needs both. The download at
-start-up fetches only what the local stages use, and so do `models download|verify|list` (without `--profile all`),
+start-up (off with `offline`) fetches only what the local stages use, and nothing while a local stage has no ONNX
+Runtime to run on (unless the engine is `paddle`), and so do `models download|verify|list` (without `--profile all`),
 the model catalog (`/models`) and the setup screen: they follow `infer_url` and `infer_stages` from the config file
 or the environment, and with all three stages remote they ask for no ONNX Runtime and no `.onnx` file. Selecting the
 Indra engine lists the files of its local stages (see below) and `--profile all` still lists everything.

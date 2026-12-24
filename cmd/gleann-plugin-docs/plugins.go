@@ -155,6 +155,38 @@ func installPlugin(port int) error {
 	return pf.write()
 }
 
+// refreshPlugin brings the registered entry up to date after this program was
+// replaced: what depends on the version, and nothing the user may have changed.
+// Without an entry it does nothing.
+func refreshPlugin() (bool, error) {
+	pf, err := readPlugins()
+	if err != nil {
+		return false, err
+	}
+	for i, raw := range pf.entries {
+		entry := map[string]json.RawMessage{}
+		var name string
+		if json.Unmarshal(raw, &entry) != nil || json.Unmarshal(entry["name"], &name) != nil || name != httpserver.PluginName {
+			continue
+		}
+		for k, v := range map[string]any{
+			"capabilities":   httpserver.Capabilities,
+			"extensions":     httpserver.SupportedExts,
+			"version":        httpserver.PluginVersion,
+			"schema_version": httpserver.SchemaVersion,
+		} {
+			if entry[k], err = json.Marshal(v); err != nil {
+				return false, err
+			}
+		}
+		if pf.entries[i], err = json.Marshal(entry); err != nil {
+			return false, err
+		}
+		return true, pf.write()
+	}
+	return false, nil
+}
+
 func uninstallPlugin() error {
 	pf, err := readPlugins()
 	if err != nil {

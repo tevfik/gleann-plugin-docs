@@ -5,6 +5,7 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"os/exec"
 	"time"
 
 	"github.com/tevfik/gleann-plugin-docs/internal/httpserver"
@@ -49,6 +50,19 @@ func runUpdate(args []string) int {
 		fmt.Fprintf(os.Stderr, "update: %v\n", err)
 		return 1
 	}
+	refreshEntry(dest)
 	fmt.Printf("updated to %s. Restart gleann (or --serve) to use it.\n", rel.Tag)
 	return 0
+}
+
+// refreshEntry has the new program update its entry in plugins.json: gleann
+// sends only the file types listed there, and the new version may read more.
+func refreshEntry(program string) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, program, "--install", "--refresh") // an older program refuses this form
+	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
+	if err := cmd.Run(); err != nil {
+		fmt.Fprintf(os.Stderr, "update: the entry in plugins.json was not updated (%v); run: %s install\n", err, program)
+	}
 }

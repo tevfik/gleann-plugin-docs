@@ -137,3 +137,45 @@ func TestInstallFollowsConfigDir(t *testing.T) {
 		t.Error("uninstall left the entry")
 	}
 }
+
+// update runs "install --refresh" with the new program.
+func TestRefreshKeepsWhatTheUserSet(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("GLEANN_CONFIG_DIR", dir)
+	path := filepath.Join(dir, "plugins.json")
+	if _, err := refreshPlugin(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatal("a registry was created for a plugin that is not registered")
+	}
+	in := `{"x":1,"plugins":[{"name":"other","url":"http://localhost:1"},{"name":"gleann-plugin-docs","url":"http://localhost:9999","command":["/my/wrapper"],"timeout":77,"token":"t","version":"0.0.1","extensions":[".old"]}]}`
+	if err := os.WriteFile(path, []byte(in), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := refreshPlugin(); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got struct {
+		X       int `json:"x"`
+		Plugins []struct {
+			Name, URL, Token, Version string
+			Command, Extensions       []string
+			Timeout                   int
+		} `json:"plugins"`
+	}
+	if err := json.Unmarshal(data, &got); err != nil || len(got.Plugins) != 2 || got.X != 1 {
+		t.Fatalf("%v: %s", err, data)
+	}
+	p := got.Plugins[1]
+	if p.URL != "http://localhost:9999" || p.Token != "t" || p.Timeout != 77 || len(p.Command) != 1 || p.Command[0] != "/my/wrapper" {
+		t.Errorf("a setting of the user changed: %s", data)
+	}
+	if p.Version != httpserver.PluginVersion || len(p.Extensions) != len(httpserver.SupportedExts) {
+		t.Errorf("version or file types are old: %s", data)
+	}
+}

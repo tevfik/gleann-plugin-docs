@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 )
 
@@ -111,16 +112,62 @@ func TestBinaryAskedJSONAnswered(t *testing.T) {
 	}
 }
 
-// A server without the extension refuses the body; the error names the setting.
-func TestBinaryRefusedNamesTheSetting(t *testing.T) {
-	for _, code := range binaryRefused {
-		s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			http.Error(w, `{"error":"failed to parse the request JSON buffer"}`, code)
-		}))
-		_, err := binaryInfer(t, s, 6)
-		var se *StatusError
-		if !errors.As(err, &se) || se.Code != code || !strings.Contains(err.Error(), "infer_binary") {
-			t.Errorf("%d: %v", code, err)
+// refuseBinary answers binary bodies with code and, when json is set, JSON ones with a result.
+func refuseBinary(t *testing.T, code int, json bool) (c *Client, binary, text *atomic.Int32) {
+	binary, text = new(atomic.Int32), new(atomic.Int32)
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get(headerLength) != "" {
+			binary.Add(1)
+		} else if text.Add(1); json {
+			io.WriteString(w, `{"outputs":[{"name":"y","shape":[1],"datatype":"FP32","data":[2.5]}]}`)
+			return
 		}
+		http.Error(w, `{"error":"failed to parse the request JSON buffer"}`, code)
+	}))
+	t.Cleanup(s.Close)
+	c, err := New(Options{BaseURL: s.URL, Binary: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(c.Close)
+	return c, binary, text
+}
+
+func inferOne(c *Client) ([]Tensor, error) {
+	m, _ := ParseModelRef("m")
+	return c.Infer(context.Background(), m, []Tensor{{Name: "x", Shape: []int{1}, Data: []float32{1}}}, []OutputSpec{{Name: "y", MaxElements: 1}})
+}
+
+// A server without the extension refuses the body: the call goes through as JSON, and after two of them the client
+// stays with JSON.
+func TestBinaryRefusedFallsBackToJSON(t *testing.T) {
+	for _, code := range binaryRefused {
+		c, binary, text := refuseBinary(t, code, true)
+		for i := range 4 {
+			if out, err := inferOne(c); err != nil || out[0].Data[0] != 2.5 {
+				t.Fatalf("%d: call %d: %v %v", code, i, out, err)
+			}
+			if want := i >= 1; c.BinaryRefused() != want || c.Binary() == want {
+				t.Errorf("%d: after call %d: refused %v, binary %v", code, i, c.BinaryRefused(), c.Binary())
+			}
+		}
+		if binary.Load() != 2 || text.Load() != 4 {
+			t.Errorf("%d: %d binary and %d JSON calls, want 2 and 4", code, binary.Load(), text.Load())
+		}
+	}
+}
+
+// A server that refuses the input in both forms has a reason of its own: the setting is not blamed and stays.
+func TestBinaryAndJSONRefused(t *testing.T) {
+	c, _, _ := refuseBinary(t, 422, false)
+	for range 3 {
+		_, err := inferOne(c)
+		var se *StatusError
+		if !errors.As(err, &se) || se.Code != 422 || strings.Contains(err.Error(), "infer_binary") {
+			t.Fatalf("%v", err)
+		}
+	}
+	if !c.Binary() {
+		t.Error("the client gave up binary tensors")
 	}
 }

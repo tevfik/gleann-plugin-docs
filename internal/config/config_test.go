@@ -3,7 +3,10 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+
+	"github.com/tevfik/gleann-plugin-docs/internal/docparser"
 )
 
 func useTemp(t *testing.T) {
@@ -110,5 +113,43 @@ func TestPreferIndraRequiresAcceptedLicenseAndAutoEngine(t *testing.T) {
 	target := &Config{}
 	if _, errs := Settings().Update(target, map[string]any{"prefer_indra": true}); len(errs) > 0 || !target.PreferIndra {
 		t.Fatalf("Settings().Update prefer_indra: errs=%v val=%v", errs, target.PreferIndra)
+	}
+}
+
+// A settings file that is not used, or not all of it, is reported.
+func TestCheckReportsABadFile(t *testing.T) {
+	useTemp(t)
+	t.Setenv(docparser.InferURLEnv, "")
+	for body, want := range map[string]string{
+		`{"completed": true, "engine": "auto"}`:                                           "",
+		`{"completed": true, "engine": "auto",}`:                                          "not valid JSON",
+		`{"completed": true, "dpi": "high"}`:                                              "dpi",
+		`{"completed": true, "engine": "klingon"}`:                                        "klingon",
+		`{"engine": "off"}`:                                                               "completed",
+		`{"completed": false}`:                                                            "",
+		`{"completed": true, "infer_url": "http://u:p@127.0.0.9"}`:                        "infer_url",
+		`{"completed": true, "infer_url": "ftp://127.0.0.9/x"}`:                           "infer_url",
+		`{"completed": true, "infer_model_det": "a b", "infer_url": "https://127.0.0.9"}`: "infer_model_det",
+	} {
+		if err := os.WriteFile(Path(), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		err := Check()
+		if want == "" {
+			if err != nil {
+				t.Errorf("%s: %v", body, err)
+			}
+			continue
+		}
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: %v, want %q named", body, err, want)
+		}
+		if pub := PublicText(err); !strings.Contains(pub, want) || strings.Contains(pub, "127.0.0.9") || strings.Contains(pub, Path()) {
+			t.Errorf("%s: for /health: %q", body, pub)
+		}
+	}
+	_ = os.Remove(Path())
+	if err := Check(); err != nil || PublicText(nil) != "" {
+		t.Errorf("no file: %v", err)
 	}
 }

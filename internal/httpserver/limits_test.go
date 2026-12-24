@@ -138,6 +138,9 @@ func TestMarkdownOverCapIs413(t *testing.T) {
 	if rec := post(t, srv, "a.txt", []byte("x")); rec.Code != http.StatusRequestEntityTooLarge {
 		t.Fatalf("101 bytes over a 100 byte cap: got %d, want 413", rec.Code)
 	}
+	if n := srv.failed.Load(); n != 1 {
+		t.Fatalf("failed = %d after a 413, want 1", n)
+	}
 	srv = New(&bigEngine{n: 100}, 8765)
 	if rec := post(t, srv, "a.txt", []byte("x")); rec.Code != http.StatusOK {
 		t.Fatalf("exactly at the cap: got %d, want 200", rec.Code)

@@ -488,3 +488,75 @@ func TestInferBinaryIsASetting(t *testing.T) {
 		t.Errorf("config = %+v", c)
 	}
 }
+
+// The infer_* settings of the file also apply when the address comes from the environment.
+func TestInferSettingsApplyToAnAddressFromTheEnvironment(t *testing.T) {
+	useTemp(t)
+	for _, k := range []string{docparser.InferBinaryEnv, docparser.InferStagesEnv, docparser.InferTimeoutEnv, docparser.InferFallbackEnv, docparser.InferURLEnv} {
+		t.Setenv(k, "") // register for restore
+		os.Unsetenv(k)
+	}
+	c := &Config{Completed: true, InferBinary: true, InferTimeout: 30, InferFallback: "error"}
+	if err := Save(c); err != nil {
+		t.Fatal(err)
+	}
+	if set := Apply(); os.Getenv(docparser.InferBinaryEnv) != "" {
+		t.Errorf("exported without an address: %v", set)
+	}
+	t.Setenv(docparser.InferURLEnv, "https://env.example")
+	c.InferStages = "det,rec"
+	if err := Save(c); err != nil {
+		t.Fatalf("infer_stages with the address in the environment: %v", err)
+	}
+	Apply()
+	for k, want := range map[string]string{docparser.InferBinaryEnv: "1", docparser.InferStagesEnv: "det,rec",
+		docparser.InferTimeoutEnv: "30", docparser.InferFallbackEnv: "error", docparser.InferURLEnv: "https://env.example"} {
+		if got := os.Getenv(k); got != want {
+			t.Errorf("%s = %q, want %q", k, got, want)
+		}
+	}
+	if got := c.RemoteStages(); len(got) != 2 {
+		t.Errorf("remote stages = %v", got)
+	}
+	// A key without an address belongs to no server; it neither goes to this one nor makes the file invalid.
+	t.Setenv(docparser.InferURLEnv, "http://plain.example")
+	c.InferToken, c.keyTouched = key1, true
+	if err := c.Validate(); err != nil {
+		t.Errorf("saved key: %v", err)
+	}
+}
+
+// A key file goes to the address it was saved with and to no other.
+func TestKeyFileStaysWithItsAddress(t *testing.T) {
+	useTemp(t)
+	c := &Config{Completed: true, InferURL: "https://a.example", InferTokenFile: "/keys/a"}
+	for url, want := range map[string]string{"": "/keys/a", "https://a.example": "/keys/a", "https://b.example": ""} {
+		t.Setenv(docparser.InferURLEnv, url)
+		if got := c.Env()[docparser.InferTokenFileEnv]; got != want {
+			t.Errorf("address %q: key file %q, want %q", url, got, want)
+		}
+	}
+	t.Setenv(docparser.InferURLEnv, "https://b.example")
+	c.InferURL = ""
+	if got := c.Env()[docparser.InferTokenFileEnv]; got != "" {
+		t.Errorf("no saved address: key file %q", got)
+	}
+}
+
+// Saving over a file that is not valid keeps the old one.
+func TestSaveKeepsADamagedFile(t *testing.T) {
+	useTemp(t)
+	bad := `{"completed": true, "dpi": 200,}`
+	if err := os.WriteFile(Path(), []byte(bad), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := Save(&Config{Completed: true, Threads: 2}); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := os.ReadFile(Path() + ".bad"); err != nil || string(b) != bad {
+		t.Errorf("kept file = %q, %v", b, err)
+	}
+	if c := Load(); c.Threads != 2 || Check() != nil {
+		t.Errorf("saved = %+v, %v", c, Check())
+	}
+}

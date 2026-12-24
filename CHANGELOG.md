@@ -2,6 +2,28 @@
 
 ## [Unreleased]
 
+### Added
+- **`page_marks` in the `/convert` answer:** `true` when the plugin wrote the `--- Page N ---` lines itself, so gleann can tell them from a line of the document that looks the same.
+- **`/health`** has `ready`, `uploading` for each class, `config_error` when the settings file or a value in it is not used, and `binary_refused` when the inference server does not take binary tensors.
+
+### Changed
+- **Settings for a remote inference server** in the settings file also apply when the address comes from `GLEANN_DOCS_INFER_URL`. They were ignored without a word. A key or key file named in the settings file is only used for the address saved with it.
+- **No useless download at start-up:** with an inference server configured, models for the stages that stay on this machine are not fetched while ONNX Runtime is missing.
+
+- **Release files** are the `.tar.gz` archives only; the bare programs next to them are gone (gleann up to 1.29.4 took them for an archive and `gleann plugin update docs` failed). A release no longer waits for a Mac: the macOS file is added when a runner was available.
+
+### Fixed
+- **`update` refreshes the entry in `plugins.json`**, so gleann sends file types that the new version added. Address, command and token stay as they are.
+- **`install --port N`** registers that port; it was ignored in this form and only worked as `--install --port N`.
+- **Damaged or half-downloaded model files are refused** (bitllm.c 70424a3) instead of crashing the plugin; the tokenizer handles long texts without spaces quickly.
+- **Page numbers of sections:** a section that starts on a new page begins with that page's mark. The mark was at the end of the section before, and a PDF that opens with a heading got an extra section with nothing but a mark.
+- **A line `--- Page 7 ---` in a document** is text. It was dropped from the title, the summary and the word count, and in a PDF it changed the page numbers of what followed.
+- **Half-open uploads** no longer block a class: a request counts once the first 64 KiB of its file, or all of a smaller one, have arrived.
+- **A `docs.json` that is not valid** is reported in the log and `/health`. It was ignored silently, and `config set` or the settings screen then replaced it; it is now kept as `docs.json.bad`.
+- **`infer_binary` with a server that only takes JSON** works: refused calls are repeated as JSON, and the plugin then stays with JSON. Every page failed before.
+- **Status codes:** a PDF with only blank pages is an empty 200, not 503, on a machine without OCR; a damaged `.xls` is 422, not 503, without LibreOffice; a result over the size limit counts as `failed` in `/health`.
+- **Summaries** no longer skip text that follows its heading without a blank line, and `convert --json` names the format `pdf` like the server does, not `.pdf`.
+
 ## [1.10.1] — 2026-12-24
 
 ### Added

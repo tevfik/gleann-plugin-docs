@@ -6,7 +6,9 @@ package config
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -179,11 +181,81 @@ func Path() string {
 
 // Load reads the config; a missing or unreadable file gives the defaults.
 func Load() *Config {
-	c := &Config{}
-	if data, err := os.ReadFile(Path()); err == nil {
-		_ = json.Unmarshal(data, c)
-	}
+	c, _ := read()
 	return c
+}
+
+// read is Load with the reason why the file, or a value in it, could not be
+// used (nil for a missing file).
+func read() (*Config, error) {
+	c := &Config{}
+	data, err := os.ReadFile(Path())
+	if errors.Is(err, os.ErrNotExist) {
+		return c, nil
+	}
+	if err != nil {
+		var pe *os.PathError
+		if errors.As(err, &pe) {
+			err = pe.Err // the message is shown by /health: no path
+		}
+		return c, fmt.Errorf("the file cannot be read: %w", err)
+	}
+	err = json.Unmarshal(data, c)
+	var te *json.UnmarshalTypeError
+	switch {
+	case errors.As(err, &te):
+		err = fmt.Errorf("%s is not used: JSON %s instead of %s", te.Field, te.Value, te.Type)
+	case err != nil:
+		err = fmt.Errorf("the file is not valid JSON, so none of its settings are used: %w", err)
+	}
+	return c, err
+}
+
+// Check returns why the settings file, or a part of it, is not used; nil when
+// there is nothing to report.
+func Check() error {
+	c, err := read()
+	if err != nil {
+		return err
+	}
+	if err := c.Validate(); err != nil {
+		return fmt.Errorf("none of the settings in the file are used: %w", err)
+	}
+	if !c.Completed && *c != (Config{}) {
+		return errors.New(`none of the settings in the file are used: "completed" is not true`)
+	}
+	return nil
+}
+
+// privateError is a validation failure whose text may name an address.
+type privateError struct {
+	key string
+	err error
+}
+
+func (e *privateError) Error() string { return e.key + ": " + e.err.Error() }
+func (e *privateError) Unwrap() error { return e.err }
+
+// PublicText is the text of an error of Check for /health, which needs no
+// token: a setting that may hold an address is only named.
+func PublicText(err error) string {
+	if err == nil {
+		return ""
+	}
+	var pe *privateError
+	if errors.As(err, &pe) {
+		return strings.Replace(err.Error(), pe.Error(), pe.key+" is not valid (the plugin's log says why)", 1)
+	}
+	return err.Error()
+}
+
+// inferURL is the address in effect: the environment's, else the file's. The
+// other infer_* settings of the file go with either.
+func (c *Config) inferURL() string {
+	if v := strings.TrimSpace(os.Getenv(docparser.InferURLEnv)); v != "" {
+		return v
+	}
+	return c.InferURL
 }
 
 // Validate rejects values the engine would silently ignore.
@@ -219,7 +291,7 @@ func (c *Config) validateInfer() error {
 	if _, err := docparser.ParseFallback(c.InferFallback); err != nil {
 		return fmt.Errorf("infer_fallback %q: %w", c.InferFallback, err)
 	}
-	if c.InferURL == "" {
+	if c.inferURL() == "" {
 		if c.InferStages != "" {
 			return fmt.Errorf("infer_stages needs infer_url")
 		}
@@ -242,7 +314,7 @@ func (c *Config) validateInfer() error {
 			continue
 		}
 		if _, err := oip.ParseModelRef(v); err != nil {
-			return fmt.Errorf("%s: %w", key, err)
+			return &privateError{key, err}
 		}
 	}
 	for key, n := range map[string]struct{ v, lo, hi int }{
@@ -258,18 +330,26 @@ func (c *Config) validateInfer() error {
 	default:
 		return fmt.Errorf("infer_indra_classes %q: want auto, full or tr-en", c.InferIndraClasses)
 	}
+	if err := oip.ValidAuthHeader(c.InferAuthHeader); err != nil {
+		return &privateError{"infer_auth_header", err}
+	}
+	if c.InferURL == "" {
+		return nil // the engine checks and reports the address of the environment
+	}
 	// New checks the address, the header name and the plaintext rule without contacting the server.
 	if _, err := oip.New(oip.Options{BaseURL: c.InferURL, Token: c.InferToken, AuthHeader: c.InferAuthHeader, AllowPlaintext: c.InferAllowPlaintext}); err != nil {
-		return fmt.Errorf("infer_url: %w", err)
+		return &privateError{"infer_url", err}
 	}
 	return nil
 }
 
 // Save writes the config atomically with mode 0600 (it may hold a key). When
 // the remote inference address moves to another server, the saved key is
-// dropped first (see dropKeyOnMove); c shows that.
+// dropped first (see dropKeyOnMove); c shows that. A file that could not be
+// read in full is kept as <path>.bad: c lacks the settings it held.
 func Save(c *Config) error {
-	dropKeyOnMove(Load(), c)
+	old, readErr := read()
+	dropKeyOnMove(old, c)
 	c.keyTouched = false
 	if err := c.Validate(); err != nil {
 		return err
@@ -295,6 +375,12 @@ func Save(c *Config) error {
 	}
 	if err := f.Close(); err != nil {
 		return err
+	}
+	if readErr != nil {
+		if err := os.Rename(path, path+".bad"); err != nil {
+			return fmt.Errorf("the settings file is damaged and cannot be set aside: %w", err)
+		}
+		log.Printf("[warning] %s was not valid; it is kept as %s.bad", path, path)
 	}
 	return os.Rename(tmp, path)
 }
@@ -344,7 +430,7 @@ func (c *Config) Env() map[string]string {
 		env["GLEANN_DOCS_SCAN_TEXT_COVERAGE"] = strconv.FormatFloat(c.ScanTextCoverage, 'g', -1, 64)
 	}
 	// The key is never exported: children inherit the environment.
-	if c.InferURL != "" {
+	if c.inferURL() != "" {
 		for name, v := range map[string]string{
 			docparser.InferURLEnv: c.InferURL, docparser.InferStagesEnv: c.InferStages,
 			docparser.InferTokenFileEnv: c.InferTokenFile, docparser.InferAuthHeaderEnv: c.InferAuthHeader,
@@ -356,6 +442,10 @@ func (c *Config) Env() map[string]string {
 			if v != "" {
 				env[name] = v
 			}
+		}
+		// A key file belongs to the address saved with it, like a saved key.
+		if !oip.SameServer(c.InferURL, c.inferURL()) {
+			delete(env, docparser.InferTokenFileEnv)
 		}
 		if c.InferAllowPlaintext {
 			env[docparser.InferAllowPlainEnv] = "1"
@@ -405,7 +495,8 @@ func (c *Config) RemoteIndraStages() []string {
 }
 
 // Apply exports Env for every variable that is not set yet and returns the
-// names it set. It does nothing for a config the TUI never completed.
+// names it set. It does nothing for a config the TUI never completed or that
+// is not valid; Check says so.
 func Apply() []string {
 	c := Load()
 	if !c.Completed || c.Validate() != nil {

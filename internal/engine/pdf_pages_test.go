@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -63,7 +64,7 @@ func TestConvertPDF_PerPageRouting(t *testing.T) {
 	}
 
 	// Fully scanned PDF without VLM is a clear error, not an empty success.
-	_, _, err = eng.Convert(ctx, buildPDF(t, "", ""))
+	_, _, err = eng.Convert(ctx, buildTestPDF(t, testPDFPage{pic: "image", footer: ""}, testPDFPage{pic: "stencil"}))
 	if err == nil || !strings.Contains(err.Error(), "GLEANN_DOCLING_VLM") {
 		t.Errorf("expected actionable error for scanned pdf, got %v", err)
 	}
@@ -82,5 +83,20 @@ func TestNewEngine_VLMNotLoadedUpFront(t *testing.T) {
 	}
 	if _, _, err := eng.Convert(context.Background(), "x.png"); err == nil || !strings.Contains(err.Error(), "GLEANN_DOCLING_VLM") {
 		t.Errorf("image without VLM should explain how to enable it, got %v", err)
+	}
+}
+
+// A PDF whose pages are blank has no text; that is no missing backend. A page with something drawn on it is.
+func TestBlankPDFWithoutOCR(t *testing.T) {
+	t.Setenv("GLEANN_DOCLING_VLM", "0")
+	t.Setenv("GLEANN_DOCLING_FORCE_VLM", "")
+	blank := make([]testPDFPage, renderPages+2)
+	md, pages, err := (&EIFDoclingEngine{}).Convert(t.Context(), buildTestPDF(t, blank...))
+	if err != nil || md != "" || pages != len(blank) {
+		t.Errorf("blank: %q, %d pages, %v", md, pages, err)
+	}
+	last := append(blank, testPDFPage{pic: "stencil"})
+	if _, _, err = (&EIFDoclingEngine{}).Convert(t.Context(), buildTestPDF(t, last...)); !errors.Is(err, ErrBackendUnavailable) {
+		t.Errorf("a drawing on the last page: %v, want ErrBackendUnavailable", err)
 	}
 }

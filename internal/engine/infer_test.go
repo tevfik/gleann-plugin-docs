@@ -411,3 +411,76 @@ func TestWithoutAServerNothingChanges(t *testing.T) {
 		t.Error("/health lists remote-inference although none is configured")
 	}
 }
+
+// With infer_binary on, a server that only takes JSON is found out and used as such, and /health says so.
+func TestServerWithoutBinaryTensorsIsReadAsJSON(t *testing.T) {
+	srv := oiptest.New(t, oiptest.Models())
+	srv.NoBinary.Store(true)
+	useRemote(t, srv.URL)
+	t.Setenv(docparser.InferBinaryEnv, "1")
+	eng := &EIFDoclingEngine{}
+	eng.initHybrid()
+	t.Cleanup(func() { _ = eng.Close() })
+	for i := range 2 {
+		md, _, err := eng.Convert(context.Background(), png64(t))
+		if err != nil || !strings.Contains(md, oiptest.Text) {
+			t.Fatalf("page %d: %q, %v", i, md, err)
+		}
+	}
+	if st := eng.InferenceStatus(); st["wire"] != "json" || st["binary_refused"] != true || st["status"] != "ok" {
+		t.Errorf("status = %v", st)
+	}
+	binary := 0
+	for _, rq := range srv.Requests() {
+		if rq.Header.Get("Content-Type") == "application/octet-stream" {
+			binary++
+		}
+	}
+	if binary < 2 || binary > 4 { // the calls of a page run at the same time
+		t.Errorf("%d binary calls, want them to stop after two refusals", binary)
+	}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+// At start the plugin downloads nothing that the settings make useless: no file of a stage that runs on the server,
+// and none at all for the other stages when the parser cannot start for want of ONNX Runtime.
+func TestStartDownloadsOnlyWhatTheSettingsNeed(t *testing.T) {
+	old := http.DefaultTransport
+	t.Cleanup(func() { http.DefaultTransport = old })
+	for _, c := range []struct {
+		stages, onnx string
+		want         []string
+	}{
+		{"", "", []string{"dict.txt"}},
+		{"det,rec", "", nil},
+		{"det,rec", "1", []string{"layout"}},
+	} {
+		srv := oiptest.New(t, oiptest.Models())
+		useRemote(t, srv.URL) // no ONNX Runtime
+		t.Setenv(docparser.ModelDirEnv, t.TempDir())
+		t.Setenv(envOffline, "")
+		t.Setenv(docparser.InferStagesEnv, c.stages)
+		t.Setenv(envONNX, c.onnx)
+		var got []string
+		http.DefaultTransport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			got = append(got, r.URL.String())
+			return nil, errors.New("no network in tests")
+		})
+		eng := &EIFDoclingEngine{}
+		eng.initHybrid()
+		_ = eng.Close()
+		http.DefaultTransport = old
+		if len(got) != len(c.want) {
+			t.Errorf("stages %q, onnx %q: asked for %v, want %v", c.stages, c.onnx, got, c.want)
+			continue
+		}
+		for i, w := range c.want {
+			if !strings.Contains(got[i], w) {
+				t.Errorf("stages %q, onnx %q: asked for %v, want %v", c.stages, c.onnx, got, c.want)
+			}
+		}
+	}
+}

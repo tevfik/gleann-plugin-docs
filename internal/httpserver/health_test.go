@@ -50,3 +50,23 @@ func TestHealthReportsRealBackends(t *testing.T) {
 		t.Errorf("status = %v, want ok (the host treats any answer as healthy)", data["status"])
 	}
 }
+
+// ready is false only when no conversion can run; a missing backend or a bad settings file is shown but serves.
+func TestHealthReadyAndConfigError(t *testing.T) {
+	srv := newRealServer(t)
+	data := healthOf(t, srv)
+	if _, has := data["config_error"]; data["ready"] != true || has {
+		t.Errorf("ready = %v, config_error = %v", data["ready"], data["config_error"])
+	}
+	srv.SetConfigError("dpi 10: want 72..600")
+	if data = healthOf(t, srv); data["ready"] != true || data["config_error"] != "dpi 10: want 72..600" {
+		t.Errorf("ready = %v, config_error = %v", data["ready"], data["config_error"])
+	}
+	srv.beginDrain()
+	if data = healthOf(t, srv); data["ready"] != false {
+		t.Errorf("ready while shutting down = %v", data["ready"])
+	}
+	if data = healthOf(t, New(nil, 8765)); data["ready"] != false {
+		t.Errorf("ready without an engine = %v", data["ready"])
+	}
+}

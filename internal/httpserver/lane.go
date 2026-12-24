@@ -61,6 +61,7 @@ type lane struct {
 	admitCh    chan struct{} // tickets: running + waiting conversions
 	runCh      chan struct{} // running conversion slots
 	queued     atomic.Int64  // conversions waiting for a run slot
+	uploading  atomic.Int64  // tickets whose upload is still arriving
 
 	durMu     sync.Mutex
 	durations []time.Duration // recent finished conversion durations (cancelled ones excluded)
@@ -85,6 +86,9 @@ func (l *lane) tryTicket() bool {
 		return false
 	}
 }
+
+// full reports whether no ticket is free right now.
+func (l *lane) full() bool { return len(l.admitCh) == cap(l.admitCh) }
 
 func (l *lane) releaseTicket() { <-l.admitCh }
 
@@ -152,13 +156,15 @@ func (l *lane) retryAfterSeconds() int {
 
 func (l *lane) retryAfter() string { return strconv.Itoa(l.retryAfterSeconds()) }
 
-// status is the lane's /health entry.
+// status is the lane's /health entry. running, queued and uploading together
+// are the tickets in use.
 func (l *lane) status() map[string]any {
 	return map[string]any{
 		"max_concurrency": l.maxRunning,
 		"max_queue":       l.queueBound,
 		"running":         len(l.runCh),
 		"queued":          l.queued.Load(),
+		"uploading":       l.uploading.Load(),
 	}
 }
 

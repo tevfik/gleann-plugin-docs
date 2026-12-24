@@ -2,7 +2,9 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -104,5 +106,33 @@ func TestExtractXLSMalformed(t *testing.T) {
 			t.Fatal(err)
 		}
 		ExtractXLS(p) // must return, not panic (recovered inside)
+	}
+}
+
+// Without LibreOffice a damaged .xls is the document's fault; a format LibreOffice would read is a missing backend.
+func TestDamagedXLSWithoutLibreOffice(t *testing.T) {
+	t.Setenv("GLEANN_SOFFICE", filepath.Join(t.TempDir(), "missing"))
+	t.Setenv("PATH", t.TempDir())
+	for name, c := range map[string]struct {
+		data string
+		want error
+	}{
+		"garbage": {"this is not a workbook", ErrCorruptInput},
+		"empty":   {"", ErrCorruptInput},
+		"zeros":   {strings.Repeat("\x00", 4096), ErrCorruptInput},
+		"html":    {"\xef\xbb\xbf\r\n<html><table><tr><td>1</td></tr></table></html>", ErrBackendUnavailable},
+		"xlsx":    {"PK\x03\x04rest of a zip", ErrBackendUnavailable},
+		"biff4":   {"\x09\x04\x06\x00\x00\x00\x10\x00\x00\x00", ErrBackendUnavailable},
+	} {
+		p := filepath.Join(t.TempDir(), "a.xls")
+		if err := os.WriteFile(p, []byte(c.data), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if anyDocAvailable(exec.LookPath) { // built in: it reads what LibreOffice would, or finds the file damaged
+			c.want = ErrCorruptInput
+		}
+		if _, _, err := (&EIFDoclingEngine{}).Convert(t.Context(), p); !errors.Is(err, c.want) {
+			t.Errorf("%s: %v, want %v", name, err, c.want)
+		}
 	}
 }

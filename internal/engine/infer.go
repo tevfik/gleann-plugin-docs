@@ -179,6 +179,9 @@ func (e *EIFDoclingEngine) InferenceStatus() map[string]any {
 	if !st.Ready {
 		out["reason"] = st.Reason
 	}
+	if r.BinaryRefused() {
+		out["binary_refused"] = true // infer_binary is on, but the server only takes JSON
+	}
 	// Per remote stage: where it runs now. A stage whose remote is unavailable runs on its local model
 	// ("fallback") or, when that cannot run, fails its conversions ("unavailable"); either way the remote
 	// (accelerator) path is not in use and the inference status is "degraded".

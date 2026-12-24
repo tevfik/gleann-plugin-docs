@@ -11,16 +11,31 @@ permissions:
   contents: read
 
 jobs:
+  tag:
+    name: Check the tag
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: The tag is on main, has a CHANGELOG section and matches PluginVersion
+        run: scripts/check-release-tag.sh "$GITHUB_REF_NAME"
+
   checks:
     name: Checks
+    needs: tag
+    if: ${{ !cancelled() && needs.tag.result != 'failure' }}
     uses: ./.github/workflows/ci.yml
     with:
       upload-artifacts: true
 
   release:
     name: Create GitHub Release
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
-    needs: checks
+    needs: [tag, checks]
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && needs.tag.result == 'success' && needs.checks.result == 'success'
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -30,15 +45,12 @@ jobs:
       - name: Download all artifacts
         uses: actions/download-artifact@v4
         with:
-          path: artifacts
+          pattern: gleann-plugin-docs-linux-*
+          path: dist
+          merge-multiple: true
 
-      - name: Prepare Release Assets
-        run: |
-          mkdir -p dist
-          find artifacts -type f -exec cp {} dist/ \;
-          cd dist
-          sha256sum * > checksums.txt
-          ls -la
+      - name: Check completeness and write checksums.txt
+        run: scripts/release-checksums.sh core dist
 
       - name: Extract release notes from CHANGELOG.md
         id: notes
@@ -51,7 +63,7 @@ jobs:
           fi
 
       - name: Publish GitHub Release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
         with:
           files: dist/*
           body_path: ${{ steps.notes.outputs.path }}
@@ -63,3 +75,47 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           NOTES: ${{ steps.notes.outputs.path }}
         run: gh release edit "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --notes-file "$NOTES"
+
+  # Hosted arm64 Macs are often not available for hours, so the release does not
+  # wait for them. When the build fails or gets no runner the release stays valid
+  # without the macOS file: use "Re-run failed jobs" later (artifacts are kept
+  # for 7 days).
+  macos:
+    name: macOS
+    needs: tag
+    if: ${{ !cancelled() && needs.tag.result != 'failure' }}
+    uses: ./.github/workflows/macos.yml
+
+  publish-macos:
+    name: Add the macOS file to the release
+    needs: [release, macos]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v4
+
+      # The published files are the input: checksums.txt must describe what
+      # users download, also when this job runs hours later.
+      - name: Download and verify the published files
+        run: |
+          gh release download "$GITHUB_REF_NAME" --dir dist
+          cd dist && sha256sum --check --strict checksums.txt
+
+      - name: Download the macOS file
+        uses: actions/download-artifact@v4
+        with:
+          name: gleann-plugin-docs-darwin-arm64
+          path: macos
+
+      # checksums.txt last: until then the updaters refuse the new file.
+      - name: Add the file to the release
+        run: |
+          cp macos/* dist/
+          scripts/release-checksums.sh full dist
+          gh release upload "$GITHUB_REF_NAME" macos/* --clobber
+          gh release upload "$GITHUB_REF_NAME" dist/checksums.txt --clobber

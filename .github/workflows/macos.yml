@@ -1,0 +1,57 @@
+name: macOS build
+
+# Called by ci.yml (on request) and by release.yml.
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build macOS ARM64 (Apple Silicon)
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: "go.mod"
+
+      - name: Build bitllm.c natively on macOS ARM64
+        run: |
+          cmake -B ext/bitllm.c/build -S ext/bitllm.c -DCMAKE_BUILD_TYPE=Release
+          cmake --build ext/bitllm.c/build --target bitllm_static -j$(sysctl -n hw.ncpu)
+
+      # Rust is part of the runner images. The library ends up where the cgo
+      # directives of internal/engine/anydoc_embedded.go look for it.
+      - name: Build anydoc
+        run: cargo build --release --locked --manifest-path ext/anydoc/Cargo.toml
+
+      - name: Build Binary for macOS ARM64
+        run: |
+          mkdir -p dist
+          CGO_ENABLED=1 GOOS=darwin GOARCH=arm64 go build -trimpath -tags anydoc -ldflags "-s -w -X github.com/tevfik/gleann-plugin-docs/internal/httpserver.PluginVersion=${GITHUB_REF_NAME#v}" \
+            -o dist/gleann-plugin-docs-darwin-arm64 ./cmd/gleann-plugin-docs
+          cd dist
+          tar -czf gleann-plugin-docs-darwin-arm64.tar.gz gleann-plugin-docs-darwin-arm64
+
+      - name: Smoke test
+        run: |
+          export HOME="$RUNNER_TEMP/smoke-home"
+          dist/gleann-plugin-docs-darwin-arm64 --version
+          printf '{\\rtf1 smoke test}' > "$RUNNER_TEMP/x.rtf"
+          dist/gleann-plugin-docs-darwin-arm64 convert "$RUNNER_TEMP/x.rtf" | grep 'smoke test'
+
+      - name: Upload Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: gleann-plugin-docs-darwin-arm64
+          path: dist/*.tar.gz
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7

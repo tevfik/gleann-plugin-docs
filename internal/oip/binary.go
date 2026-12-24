@@ -15,6 +15,10 @@ const headerLength = "Inference-Header-Content-Length"
 // binary request.
 var binaryRefused = []int{400, 415, 422, 500, 501}
 
+// binaryRefusals is how many refused binary calls in a row, each answered as
+// JSON, show that the server has no such extension: one may be a hiccup.
+const binaryRefusals = 2
+
 type binaryParams struct {
 	Size *int64 `json:"binary_data_size,omitempty"`
 }

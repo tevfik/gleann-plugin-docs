@@ -348,6 +348,7 @@ func (e *EIFDoclingEngine) convert(ctx context.Context, filePath string) (string
 	_, ob := budgetFrom(ctx)
 
 	// .xls: read natively; LibreOffice is only the fallback for files the native reader rejects.
+	var xlsErr error
 	if ext == ".xls" {
 		if md, sheets, err := extractXLS(ob, filePath); err == nil && md != "" {
 			return md, sheets, nil
@@ -355,6 +356,7 @@ func (e *EIFDoclingEngine) convert(ctx context.Context, filePath string) (string
 			return "", 0, err
 		} else if err != nil {
 			log.Printf("[docling-eif] native .xls reader failed (%v), trying LibreOffice", err)
+			xlsErr = err
 		}
 	}
 
@@ -364,6 +366,9 @@ func (e *EIFDoclingEngine) convert(ctx context.Context, filePath string) (string
 		if errors.Is(err, ErrBackendUnavailable) { // no LibreOffice
 			if md, aerr := convertAnyDoc(ctx, filePath); !errors.Is(aerr, errAnyDocNotAvailable) {
 				return anyDocResult(ob, md, aerr)
+			}
+			if errors.Is(xlsErr, errXLSUnreadable) {
+				return "", 0, fmt.Errorf("%w: %w", ErrCorruptInput, xlsErr)
 			}
 		}
 		if err != nil {
@@ -781,6 +786,50 @@ func renderPDFPagesDPI(ctx context.Context, pdfPath string, first, last, dpi int
 	return matches, cleanup, nil
 }
 
+// blankCheckDPI is enough to see that something is drawn on a page.
+const blankCheckDPI = 36
+
+// pdfIsBlank reports whether every page renders to a single colour, so that
+// there is nothing to read. Text drawn as outlines is neither text nor a
+// picture to poppler, hence the look at the page itself. Without pdftoppm, or on
+// any error, the answer is no.
+func pdfIsBlank(ctx context.Context, pdfPath string, pages int) bool {
+	for first := 1; first <= pages; first += renderPages {
+		imgs, cleanup, err := renderPDFPagesDPI(ctx, pdfPath, first, min(first+renderPages-1, pages), blankCheckDPI)
+		if err != nil {
+			return false
+		}
+		blank := true
+		for _, path := range imgs {
+			img, err := decodeImage(path)
+			if blank = err == nil && oneColour(img); !blank {
+				break
+			}
+		}
+		cleanup()
+		if !blank {
+			return false
+		}
+	}
+	return pages > 0
+}
+
+func oneColour(img image.Image) bool {
+	b := img.Bounds()
+	if b.Empty() {
+		return false
+	}
+	r0, g0, b0, _ := img.At(b.Min.X, b.Min.Y).RGBA()
+	for y := b.Min.Y; y < b.Max.Y; y++ {
+		for x := b.Min.X; x < b.Max.X; x++ {
+			if r, g, bl, _ := img.At(x, y).RGBA(); r != r0 || g != g0 || bl != b0 {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 // convertPDF routes every page on its own:
 //
 //   - digital page (text layer): pdftotext is exact and takes milliseconds, but
@@ -924,6 +973,9 @@ func (e *EIFDoclingEngine) convertPDF(ctx context.Context, pdfPath string) (stri
 		// A reader exists, so "no OCR available" would be wrong: a page that
 		// failed has ended the conversion above, so the pages simply hold no text.
 		return "", len(pages), nil
+	}
+	if len(kept) == 0 && pdfIsBlank(ctx, pdfPath, len(pages)) {
+		return "", len(pages), nil // nothing for an OCR to read either
 	}
 	if len(kept) == 0 {
 		return "", 0, fmt.Errorf("%w: no extractable text in %s: scanned PDF and no OCR/VLM available (set GLEANN_DOCLING_ONNX=1 or GLEANN_DOCLING_VLM=1)", ErrBackendUnavailable, filepath.Base(pdfPath))

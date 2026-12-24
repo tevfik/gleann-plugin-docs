@@ -9,7 +9,6 @@ import (
 	"log"
 	"os"
 	"os/signal"
-	"path/filepath"
 	"slices"
 	"strings"
 	"syscall"
@@ -45,6 +44,8 @@ func main() {
 	installFlag := flag.Bool("install", false, "Register plugin into ~/.gleann/plugins.json")
 	versionFlag := flag.Bool("version", false, "Show plugin version and exit")
 
+	refreshFlag := flag.Bool("refresh", false, "With install: only update the version and file types of an existing entry (update does this)")
+
 	flag.Usage = func() {
 		fmt.Fprintf(os.Stderr, "gleann-plugin-docs: High-performance Go/C Document Intelligence Plugin\n\n")
 		fmt.Fprintf(os.Stderr, "Usage:\n")
@@ -68,7 +69,7 @@ func main() {
 	// The Go flag package stops at the first non-flag word, so `serve --port N`
 	// (the form the autostart units use) would otherwise ignore the flags that
 	// follow the subcommand (P-07).
-	if len(os.Args) > 2 && (os.Args[1] == "serve" || os.Args[1] == "plugin-serve") {
+	if len(os.Args) > 2 && (os.Args[1] == "serve" || os.Args[1] == "plugin-serve" || os.Args[1] == "install") {
 		rest := os.Args[2:]
 		if len(rest) > 0 && (rest[0] == "enable" || rest[0] == "disable" || rest[0] == "status") {
 			rest = rest[1:]
@@ -80,7 +81,11 @@ func main() {
 
 	// ~/.gleann/docs.json (written by `tui`) fills the GLEANN_DOCLING_* variables
 	// that are not set; the setup commands themselves must not depend on it.
+	var configErr error
 	if len(os.Args) < 2 || (os.Args[1] != "tui" && os.Args[1] != "config") {
+		if configErr = config.Check(); configErr != nil {
+			log.Printf("[warning] %s: %v", config.Path(), configErr)
+		}
 		config.Apply()
 	}
 
@@ -139,6 +144,16 @@ func main() {
 		return
 	}
 
+	if *installFlag && *refreshFlag {
+		done, err := refreshPlugin()
+		if err != nil {
+			log.Fatalf("refresh failed: %v", err)
+		}
+		if done {
+			fmt.Printf("Plugin entry updated to v%s\n", httpserver.PluginVersion)
+		}
+		return
+	}
 	if *installFlag {
 		if err := installPlugin(*portFlag); err != nil {
 			log.Fatalf("install failed: %v", err)
@@ -224,8 +239,7 @@ func main() {
 
 		isJSON := *jsonBoolFlag || strings.ToLower(*formatFlag) == "json"
 		if isJSON {
-			ext := filepath.Ext(filePath)
-			parsed := parser.ParseDocument(md, filePath, ext, pages)
+			parsed := parser.ParseDocument(md, filePath, parser.FormatOf(filePath), pages)
 			parsed.Backend = eng.BackendName()
 			enc := json.NewEncoder(os.Stdout)
 			enc.SetIndent("", "  ")
@@ -248,6 +262,7 @@ func main() {
 		if *tokenFlag != "" {
 			srv.SetToken(*tokenFlag)
 		}
+		srv.SetConfigError(config.PublicText(configErr))
 		if idleRaw := strings.TrimSpace(*idleUnloadFlag); idleRaw == "" {
 			idleRaw = strings.TrimSpace(os.Getenv("GLEANN_DOCS_IDLE_UNLOAD"))
 			if idleRaw != "" {
@@ -518,6 +533,9 @@ func runConfig(args []string) int {
 	if len(args) == 0 || args[0] == "show" {
 		out, _ := json.MarshalIndent(cfg, "", "  ") // the key is shown as ******
 		fmt.Printf("%s\n%s\n", config.Path(), out)
+		if err := config.Check(); err != nil {
+			fmt.Fprintf(os.Stderr, "warning: %v\n", err)
+		}
 		return 0
 	}
 	if args[0] != "set" || len(args) != 3 {

@@ -180,7 +180,16 @@ func (e *EIFDoclingEngine) initHybridWith(vlmUsable func() bool) {
 		return // automatic mode: only when it is already installed
 	}
 
-	if !envTrue(envOffline) {
+	// A server is set, so nobody asked for local models: files for the stages that stay on this machine are only of
+	// use with ONNX Runtime, without which the parser cannot start.
+	useless := false
+	if remote != nil && !onnxEnabled() && docparser.NeedsONNXRuntime(remote) {
+		_, err := docparser.FindORTLibrary()
+		useless = err != nil
+	}
+	if useless {
+		log.Printf("[docling-onnx] some stages run on this machine but ONNX Runtime is not installed: no model is downloaded (`gleann-plugin-docs models download` installs both)")
+	} else if !envTrue(envOffline) {
 		specs := docparser.StageModels(profile, remote)
 		err := docparser.EnsureModels(context.Background(), docparser.ModelDir(), specs, func(s string) {
 			if strings.HasPrefix(s, "downloaded") {

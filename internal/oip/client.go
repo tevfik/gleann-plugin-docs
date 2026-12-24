@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"math/rand/v2"
 	"net"
 	"net/http"
@@ -15,6 +16,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 	"unicode"
 )
@@ -98,6 +100,7 @@ type Client struct {
 	maxResp  int64
 	retry    time.Duration
 	binary   bool
+	refused  atomic.Int32 // binary calls in a row that the server refused and then answered as JSON
 	sem      chan struct{}
 	sleep    func(context.Context, time.Duration) error
 	now      func() time.Time
@@ -179,7 +182,11 @@ func sleepCtx(ctx context.Context, d time.Duration) error {
 func (c *Client) Host() string { return c.base.Host }
 
 // Binary reports whether tensors are sent as raw bytes.
-func (c *Client) Binary() bool { return c.binary }
+func (c *Client) Binary() bool { return c.binary && !c.BinaryRefused() }
+
+// BinaryRefused reports that Options.Binary is set but the server does not take
+// it, so the client went over to JSON (see Infer).
+func (c *Client) BinaryRefused() bool { return c.refused.Load() >= binaryRefusals }
 
 // MaxInflight is the number of calls that may run at once.
 func (c *Client) MaxInflight() int { return cap(c.sem) }
@@ -519,6 +526,11 @@ type OutputSpec struct {
 // Infer runs the model on inputs and returns the requested outputs in order.
 // The response is read through a limit computed from the outputs' MaxElements
 // (and capped by Options.MaxResponseBytes), and its declared shapes must fit them.
+//
+// A binary call that the server refuses is sent once more as JSON, because a
+// server without the extension cannot be told from one that rejects the input.
+// After binaryRefusals such calls in a row that JSON got through, the client
+// stays with JSON.
 func (c *Client) Infer(ctx context.Context, m ModelRef, inputs []Tensor, outputs []OutputSpec) ([]Tensor, error) {
 	names := make([]string, len(outputs))
 	var total int64
@@ -529,7 +541,8 @@ func (c *Client) Infer(ctx context.Context, m ModelRef, inputs []Tensor, outputs
 	var body []byte
 	var jsonLen int
 	var err error
-	if c.binary {
+	binary := c.Binary()
+	if binary {
 		body, jsonLen, err = encodeBinary(inputs, names)
 	} else {
 		body, err = encodeRequest(inputs, names)
@@ -546,6 +559,23 @@ func (c *Client) Infer(ctx context.Context, m ModelRef, inputs []Tensor, outputs
 	call, cancel := context.WithTimeout(ctx, c.timeout)
 	defer cancel()
 	r, err := c.roundTrip(ctx, call, http.MethodPost, m.path()+"/infer", body, jsonLen, bound, true)
+	var refusal *StatusError
+	switch {
+	case binary && err == nil:
+		c.refused.Store(0)
+	case binary && errors.As(err, &refusal) && slices.Contains(binaryRefused, refusal.Code):
+		if body, err = encodeRequest(inputs, names); err != nil {
+			return nil, err
+		}
+		r, err = c.roundTrip(ctx, call, http.MethodPost, m.path()+"/infer", body, 0, bound, true)
+		var again *StatusError
+		if errors.As(err, &again) { // not the encoding: the server refuses the input
+			return nil, fmt.Errorf("model %q: %w (as JSON: HTTP %d)", m.String(), refusal, again.Code)
+		}
+		if err == nil && c.refused.Add(1) == binaryRefusals {
+			log.Printf("[infer] the server refuses binary tensors (HTTP %d) and takes the same calls as JSON: going on with JSON. Turn infer_binary / GLEANN_DOCS_INFER_BINARY off", refusal.Code)
+		}
+	}
 	if err != nil {
 		if errors.Is(err, ErrResponseTooLarge) {
 			return nil, fmt.Errorf("model %q: %w (raise the response limit, or the server returns more than the request implies)", m.String(), err)
@@ -553,9 +583,6 @@ func (c *Client) Infer(ctx context.Context, m ModelRef, inputs []Tensor, outputs
 		var se *StatusError
 		if errors.As(err, &se) && se.Code == http.StatusRequestEntityTooLarge {
 			return nil, fmt.Errorf("model %q: the server refuses requests this large (HTTP 413); raise its body limit: %w", m.String(), err)
-		}
-		if c.binary && se != nil && slices.Contains(binaryRefused, se.Code) {
-			return nil, fmt.Errorf("model %q: %w (if the server does not support binary tensors, turn infer_binary / GLEANN_DOCS_INFER_BINARY off)", m.String(), err)
 		}
 		return nil, err
 	}

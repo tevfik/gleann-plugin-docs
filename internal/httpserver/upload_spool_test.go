@@ -24,15 +24,15 @@ func TestStalledUploadReleasesTicket(t *testing.T) {
 	defer ts.Close()
 	addr := strings.TrimPrefix(ts.URL, "http://")
 
-	body, ct := multipartBody("a.txt", bytes.Repeat([]byte("x"), 1000))
+	body, ct := multipartBody("a.txt", bytes.Repeat([]byte("x"), 2*uploadHead))
 	conn, err := net.Dial("tcp", addr)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer conn.Close()
-	// The ticket is taken once the file part's headers are in, so send those
-	// plus 100 bytes of the file and then stall.
-	sent := strings.Index(body.String(), "\r\n\r\n") + 4 + 100
+	// The ticket is taken once the first uploadHead bytes of the file are in,
+	// so send those plus 100 bytes and then stall.
+	sent := strings.Index(body.String(), "\r\n\r\n") + 4 + uploadHead + 100
 	fmt.Fprintf(conn, "POST /convert HTTP/1.1\r\nHost: %s\r\nContent-Type: %s\r\nContent-Length: %d\r\n\r\n%s",
 		addr, ct, body.Len(), body.String()[:sent])
 
@@ -43,6 +43,9 @@ func TestStalledUploadReleasesTicket(t *testing.T) {
 	if len(srv.light.admitCh) != 1 {
 		t.Fatal("stalled upload never took a ticket")
 	}
+	if st := srv.light.status(); st["uploading"] != int64(1) || st["running"] != 0 {
+		t.Fatalf("/health does not show the upload: %v", st)
+	}
 	// Idle timeout 1 s: the ticket must be back well within 4 s.
 	deadline = time.Now().Add(4 * time.Second)
 	for len(srv.light.admitCh) != 0 {
@@ -50,6 +53,9 @@ func TestStalledUploadReleasesTicket(t *testing.T) {
 			t.Fatal("stalled upload still holds its ticket")
 		}
 		time.Sleep(20 * time.Millisecond)
+	}
+	if n := srv.light.uploading.Load(); n != 0 {
+		t.Fatalf("uploading = %d after the timeout", n)
 	}
 	if rec := post(t, srv, "b.txt", []byte("x")); rec.Code != http.StatusOK {
 		t.Fatalf("next request got %d, want 200", rec.Code)
@@ -138,15 +144,16 @@ func TestSlowDripUploadHitsTotalDeadline(t *testing.T) {
 	defer ts.Close()
 	addr := strings.TrimPrefix(ts.URL, "http://")
 
-	body, ct := multipartBody("a.txt", bytes.Repeat([]byte("x"), 1000))
+	body, ct := multipartBody("a.txt", bytes.Repeat([]byte("x"), 2*uploadHead))
 	conn, err := net.Dial("tcp", addr)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer conn.Close()
-	fmt.Fprintf(conn, "POST /convert HTTP/1.1\r\nHost: %s\r\nContent-Type: %s\r\nContent-Length: %d\r\n\r\n", addr, ct, body.Len())
+	fast := uploadHead + 1000 // enough for a ticket, then the drip
+	fmt.Fprintf(conn, "POST /convert HTTP/1.1\r\nHost: %s\r\nContent-Type: %s\r\nContent-Length: %d\r\n\r\n%s", addr, ct, body.Len(), body.String()[:fast])
 	go func() {
-		for _, b := range body.Bytes() {
+		for _, b := range body.Bytes()[fast:] {
 			if _, err := conn.Write([]byte{b}); err != nil {
 				return
 			}
@@ -155,6 +162,9 @@ func TestSlowDripUploadHitsTotalDeadline(t *testing.T) {
 	}()
 	deadline := time.Now().Add(5 * time.Second)
 	time.Sleep(300 * time.Millisecond)
+	if len(srv.light.admitCh) != 1 {
+		t.Fatal("the upload has no ticket")
+	}
 	for len(srv.light.admitCh) != 0 {
 		if time.Now().After(deadline) {
 			t.Fatal("slow-drip upload still holds its ticket")
@@ -163,5 +173,59 @@ func TestSlowDripUploadHitsTotalDeadline(t *testing.T) {
 	}
 	if rec := post(t, srv, "b.txt", []byte("x")); rec.Code != http.StatusOK {
 		t.Fatalf("next request got %d, want 200", rec.Code)
+	}
+}
+
+// Connections that announce a file, send a few bytes and wait take no ticket: the next upload is converted.
+func TestHalfOpenUploadsDoNotFillAClass(t *testing.T) {
+	t.Setenv("GLEANN_DOCS_MAX_HEAVY", "2")
+	t.Setenv("GLEANN_DOCS_HEAVY_QUEUE", "8")
+	srv := New(&mockEngine{}, 8765)
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+	addr := strings.TrimPrefix(ts.URL, "http://")
+	body, ct := multipartBody("a.pdf", bytes.Repeat([]byte("x"), 1000))
+	sent := strings.Index(body.String(), "\r\n\r\n") + 4 + 4
+	for range 10 {
+		conn, err := net.Dial("tcp", addr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close()
+		fmt.Fprintf(conn, "POST /convert HTTP/1.1\r\nHost: %s\r\nContent-Type: %s\r\nContent-Length: %d\r\n\r\n%s",
+			addr, ct, body.Len(), body.String()[:sent])
+	}
+	for deadline := time.Now().Add(5 * time.Second); srv.inflight.Load() != 10; time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("%d of 10 requests arrived", srv.inflight.Load())
+		}
+	}
+	time.Sleep(100 * time.Millisecond) // the handlers read what was sent
+	if rec := post(t, srv, "b.pdf", []byte("x")); rec.Code != http.StatusOK {
+		t.Fatalf("an upload next to half-open ones got %d: %s", rec.Code, rec.Body)
+	}
+}
+
+// An upload that is cut before its end is 400 whether it is shorter or longer than the part read before the ticket.
+func TestCutUploadIs400(t *testing.T) {
+	srv := New(&mockEngine{}, 8765)
+	for _, size := range []int{10, uploadHead - 1, uploadHead, uploadHead + 1, 3 * uploadHead} {
+		data := bytes.Repeat([]byte("x"), size)
+		body, ct := multipartBody("a.txt", data)
+		cut := body.Len() - 70 // inside the closing boundary
+		req := httptest.NewRequest("POST", "/convert", bytes.NewReader(body.Bytes()[:cut]))
+		req.Host = "127.0.0.1:8765"
+		req.Header.Set("Content-Type", ct)
+		w := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(w, req)
+		if w.Code != http.StatusBadRequest {
+			t.Errorf("%d bytes, cut: got %d, want 400", size, w.Code)
+		}
+		if rec := post(t, srv, "a.txt", data); rec.Code != http.StatusOK {
+			t.Errorf("%d bytes: got %d, want 200", size, rec.Code)
+		}
+	}
+	if len(srv.light.admitCh) != 0 || srv.light.uploading.Load() != 0 {
+		t.Errorf("leaked: tickets %d, uploading %d", len(srv.light.admitCh), srv.light.uploading.Load())
 	}
 }

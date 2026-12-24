@@ -1,6 +1,7 @@
 package httpserver
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"crypto/subtle"
@@ -66,6 +67,8 @@ type Server struct {
 
 	closeEng sync.Once
 	engErr   error
+
+	configErr string // what is wrong with the settings file (SetConfigError)
 
 	token       string // --token / GLEANN_DOCS_TOKEN
 	pluginToken string // GLEANN_PLUGIN_TOKEN, set by the gleann host that started this process
@@ -178,8 +181,9 @@ const (
 	defaultUploadIdleSec = 30  // GLEANN_DOCS_UPLOAD_IDLE_TIMEOUT, seconds
 	defaultUploadMaxSec  = 600 // GLEANN_DOCS_UPLOAD_MAX_TIME, seconds
 	readHeaderTimeout    = 15 * time.Second
-	remoteRetryAfterMin  = 5  // Retry-After of a remote outage: the circuit re-probes every 5 s at most
-	retryAfterMax        = 60 // Retry-After is clamped to 1..60 s
+	uploadHead           = 64 << 10 // upload bytes that must arrive before a request takes a ticket
+	remoteRetryAfterMin  = 5        // Retry-After of a remote outage: the circuit re-probes every 5 s at most
+	retryAfterMax        = 60       // Retry-After is clamped to 1..60 s
 	durationSamples      = 16
 )
 
@@ -231,6 +235,10 @@ func New(eng engine.Converter, port int) *Server {
 // SetToken sets the token that clients must present (the --token flag). It is
 // accepted in addition to the GLEANN_PLUGIN_TOKEN of the gleann host.
 func (s *Server) SetToken(token string) { s.token = token }
+
+// SetConfigError makes /health show what is wrong with the settings file ("" =
+// nothing). The text must hold no address or key: /health needs no token.
+func (s *Server) SetConfigError(msg string) { s.configErr = msg }
 
 // authRequired reports whether a bearer token is configured.
 func (s *Server) authRequired() bool { return s.token != "" || s.pluginToken != "" }
@@ -524,6 +532,7 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	}
 	body := map[string]any{
 		"status":          "ok",
+		"ready":           s.eng != nil && !s.draining(),
 		"plugin":          PluginName,
 		"version":         PluginVersion,
 		"schema_version":  SchemaVersion,
@@ -547,6 +556,9 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 				body["degraded"] = true
 			}
 		}
+	}
+	if s.configErr != "" {
+		body["config_error"] = s.configErr
 	}
 	body["pid"] = os.Getpid()
 	body["busy"] = s.inflight.Load()
@@ -592,10 +604,10 @@ func (s *Server) handleConvert(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Admission (P7): the upload's class is known from its extension, so the
-	// ticket of that class is taken as soon as the file part starts, before
-	// its body is read. When running + waiting conversions of the class are
-	// at the cap, spoolUpload refuses with 429 and that class's Retry-After.
-	ln, tmpPath, filename, ext, ok := s.spoolUpload(w, r)
+	// ticket of that class is taken once the first uploadHead bytes of the
+	// file are there. When running + waiting conversions of the class are at
+	// the cap, spoolUpload refuses with 429 and that class's Retry-After.
+	ln, tmpPath, filename, ok := s.spoolUpload(w, r)
 	if ln != nil {
 		defer ln.releaseTicket()
 	}
@@ -650,6 +662,7 @@ func (s *Server) handleConvert(w http.ResponseWriter, r *http.Request) {
 	}
 	ln.recordDuration(time.Since(start))
 	if int64(len(markdown)) > s.maxMarkdown {
+		s.failed.Add(1)
 		writeError(w, http.StatusRequestEntityTooLarge,
 			fmt.Sprintf("converted text is %d bytes, over the %d byte limit (GLEANN_DOCS_MAX_MARKDOWN_BYTES)", len(markdown), s.maxMarkdown))
 		return
@@ -657,8 +670,11 @@ func (s *Server) handleConvert(w http.ResponseWriter, r *http.Request) {
 
 	s.served.Add(1)
 
-	docFormat := strings.TrimPrefix(ext, ".")
-	parsed := parser.ParseDocument(markdown, filename, docFormat, pageCount)
+	parse := parser.ParseDocument
+	if engine.PageMarksWritten(ctx) {
+		parse = parser.ParseMarkedDocument
+	}
+	parsed := parse(markdown, filename, parser.FormatOf(filename), pageCount)
 	parsed.Backend = s.eng.BackendName()
 
 	w.Header().Set("Content-Type", "application/json")
@@ -878,7 +894,11 @@ func (f failWriter) Write(p []byte) (int, error) {
 // caller owns (and removes) the file and the ticket of the returned lane
 // (non-nil whenever a ticket is held, also on failure); on any failure the response is written
 // and the file is already gone.
-func (s *Server) spoolUpload(w http.ResponseWriter, r *http.Request) (ln *lane, tmpPath, filename, ext string, ok bool) {
+//
+// The ticket is taken when the first uploadHead bytes of the file have arrived
+// (or all of a smaller file), so connections that announce a file and send
+// nothing cannot fill a class.
+func (s *Server) spoolUpload(w http.ResponseWriter, r *http.Request) (ln *lane, tmpPath, filename string, ok bool) {
 	rc := http.NewResponseController(w)
 	r.Body = &idleBody{ReadCloser: http.MaxBytesReader(w, r.Body, maxUploadBytes), rc: rc, idle: s.uploadIdle, final: time.Now().Add(s.uploadMax)}
 	// The deadline must not outlive the upload: net/http's connection watcher
@@ -921,7 +941,7 @@ func (s *Server) spoolUpload(w http.ResponseWriter, r *http.Request) (ln *lane, 
 			continue // NextPart skips the unread rest of the part
 		}
 		filename = part.FileName()
-		ext = strings.ToLower(filepath.Ext(filename))
+		ext := strings.ToLower(filepath.Ext(filename))
 		if ext == "" {
 			writeError(w, http.StatusBadRequest, "the file name has no extension")
 			return
@@ -932,19 +952,34 @@ func (s *Server) spoolUpload(w http.ResponseWriter, r *http.Request) (ln *lane, 
 		}
 		class := s.classFor(ext)
 		want := s.laneFor(class)
-		if !want.tryTicket() {
+		busy := func() {
 			w.Header().Set("Retry-After", want.retryAfter())
 			writeError(w, http.StatusTooManyRequests, "too many "+class+" conversions in progress; retry after the indicated delay")
+		}
+		if want.full() {
+			busy()
+			return
+		}
+		head := make([]byte, uploadHead)
+		n, err := io.ReadFull(part, head)
+		if err != nil && err != io.EOF && err != io.ErrUnexpectedEOF {
+			fail(err)
+			return
+		}
+		if !want.tryTicket() {
+			busy()
 			return
 		}
 		ln = want
+		ln.uploading.Add(1)
+		defer ln.uploading.Add(-1)
 		tmpFile, err := os.CreateTemp(engine.TempDir(), "gleann_upload_*"+ext)
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, fmt.Sprintf("create temp file: %v", err))
 			return
 		}
 		tmpPath = tmpFile.Name()
-		_, err = io.Copy(failWriter{tmpFile}, part)
+		_, err = io.Copy(failWriter{tmpFile}, io.MultiReader(bytes.NewReader(head[:n]), part))
 		if cerr := tmpFile.Close(); err == nil && cerr != nil {
 			err = writeFailure{cerr}
 		}
@@ -958,6 +993,6 @@ func (s *Server) spoolUpload(w http.ResponseWriter, r *http.Request) (ln *lane, 
 			fail(err)
 			return
 		}
-		return ln, tmpPath, filename, ext, true
+		return ln, tmpPath, filename, true
 	}
 }

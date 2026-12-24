@@ -1,7 +1,9 @@
 package engine
 
 import (
+	"bytes"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"math"
 	"os"
@@ -51,6 +53,22 @@ type biffRecord struct {
 
 func (r *biffRecord) body() []byte { return r.chunks[0] }
 
+// errXLSUnreadable marks a file that is no workbook at all, is damaged or is
+// locked with a password. LibreOffice is tried on it like on every file the
+// native reader rejects, but where it is missing the document is at fault, not
+// the installation.
+var errXLSUnreadable = errors.New("not a readable .xls workbook")
+
+// otherSpreadsheet reports the start of a format that programs write under the
+// name .xls and LibreOffice reads: a zip (.xlsx), HTML or XML, or a BIFF 2 to 4
+// stream without a container.
+func otherSpreadsheet(head []byte) bool {
+	if bytes.HasPrefix(head, []byte("PK\x03\x04")) || len(head) >= 4 && head[0] == 0x09 && head[1] <= 0x04 && head[2] <= 0x08 && head[3] == 0 {
+		return true
+	}
+	return bytes.HasPrefix(bytes.TrimLeft(bytes.TrimPrefix(head, []byte("\xef\xbb\xbf")), " \t\r\n"), []byte("<"))
+}
+
 // ExtractXLS converts a legacy .xls workbook to markdown, one table per worksheet.
 func ExtractXLS(filePath string) (string, int, error) {
 	return extractXLS(newOutBudget(), filePath)
@@ -59,7 +77,7 @@ func ExtractXLS(filePath string) (string, int, error) {
 func extractXLS(ob *outBudget, filePath string) (md string, sheets int, err error) {
 	defer func() {
 		if r := recover(); r != nil {
-			md, sheets, err = "", 0, fmt.Errorf("xls: malformed workbook: %v", r)
+			md, sheets, err = "", 0, fmt.Errorf("xls: %w: malformed: %v", errXLSUnreadable, r)
 		}
 	}()
 	f, err := os.Open(filePath)
@@ -73,6 +91,11 @@ func extractXLS(ob *outBudget, filePath string) (md string, sheets int, err erro
 	}
 	o, err := openOLE(f, fi.Size())
 	if err != nil {
+		head := make([]byte, 512)
+		n, _ := f.ReadAt(head, 0)
+		if !errors.Is(err, ErrCorruptInput) && !otherSpreadsheet(head[:n]) {
+			err = fmt.Errorf("%w: %w", errXLSUnreadable, err)
+		}
 		return "", 0, fmt.Errorf("xls: %w", err)
 	}
 	book := o.find("Workbook", "Book") // a file saved for both Excel 97 and 95 holds both
@@ -129,7 +152,7 @@ type cellFormats struct {
 func parseBIFF8(ob *outBudget, stream []byte) (string, int, error) {
 	recs := readBIFFRecords(stream)
 	if len(recs) == 0 || recs[0].id != biffBOF || len(recs[0].body()) < 2 {
-		return "", 0, fmt.Errorf("xls: no BIFF stream")
+		return "", 0, fmt.Errorf("xls: %w: no BIFF stream", errXLSUnreadable)
 	}
 	if v := binary.LittleEndian.Uint16(recs[0].body()); v != 0x0600 {
 		return "", 0, fmt.Errorf("xls: BIFF version 0x%04x not supported (only Excel 97-2003)", v)
@@ -148,7 +171,7 @@ func parseBIFF8(ob *outBudget, stream []byte) (string, int, error) {
 		d := r.body()
 		switch r.id {
 		case biffFilePass:
-			return "", 0, fmt.Errorf("xls: workbook is password protected")
+			return "", 0, fmt.Errorf("xls: %w: password protected", errXLSUnreadable)
 		case biffDate1904:
 			bk.date1904 = len(d) >= 2 && binary.LittleEndian.Uint16(d) == 1
 		case biffSST:

@@ -78,3 +78,18 @@ func TestPageMarksAcrossBatches(t *testing.T) {
 		t.Errorf("without the request: pages %d, err %v\n%s", pages, err, plain)
 	}
 }
+
+// A line of a page's own text that reads like a mark is escaped when marks are on, and left alone otherwise.
+func TestPageMarkLookalikeInAPDF(t *testing.T) {
+	t.Setenv("GLEANN_DOCLING_VLM", "0")
+	pdf := buildTestPDF(t, testPDFPage{text: "The old report had this line:\n--- Page 7 ---"})
+	ctx := WithPageMarks(t.Context())
+	md, _, err := (&EIFDoclingEngine{}).Convert(ctx, pdf)
+	if err != nil || !strings.HasPrefix(md, "--- Page 1 ---\n\n") || !strings.Contains(md, "\n\\--- Page 7 ---") || !PageMarksWritten(ctx) {
+		t.Errorf("marked: %v, written %v\n%s", err, PageMarksWritten(ctx), md)
+	}
+	md, _, err = (&EIFDoclingEngine{}).Convert(t.Context(), pdf)
+	if err != nil || !strings.Contains(md, "\n--- Page 7 ---") {
+		t.Errorf("plain: %v\n%s", err, md)
+	}
+}
