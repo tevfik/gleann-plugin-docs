@@ -568,6 +568,10 @@ func (s *Server) handleInfo(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// PageMarksHeader is the request header by which gleann asks /convert for page marks: "1" starts each PDF page's text
+// with the line "--- Page N ---" (parser.PageMark), from which gleann sets each passage's page.
+const PageMarksHeader = "X-Gleann-Page-Marks"
+
 func (s *Server) handleConvert(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		writeError(w, http.StatusMethodNotAllowed, "only POST is supported")
@@ -630,7 +634,11 @@ func (s *Server) handleConvert(w http.ResponseWriter, r *http.Request) {
 
 	s.engMu.RLock()
 	start := time.Now()
-	markdown, pageCount, err := s.convert(r.Context(), tmpPath)
+	ctx := r.Context()
+	if r.Header.Get(PageMarksHeader) == "1" {
+		ctx = engine.WithPageMarks(ctx) // a PDF's pages start with "--- Page N ---" (parser.PageMark)
+	}
+	markdown, pageCount, err := s.convert(ctx, tmpPath)
 	s.engMu.RUnlock()
 	if err != nil {
 		s.failed.Add(1)

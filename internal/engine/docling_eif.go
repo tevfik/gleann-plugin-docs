@@ -910,6 +910,10 @@ func (e *EIFDoclingEngine) convertPDF(ctx context.Context, pdfPath string) (stri
 		log.Printf("[docling-eif] %s: %d of %d page(s) have no text layer and were skipped (no OCR/VLM available; set GLEANN_DOCLING_ONNX=1 or GLEANN_DOCLING_VLM=1)", filepath.Base(pdfPath), len(skipped), len(pages))
 	}
 
+	// The page numbers before the blank pages are dropped (gleann's X-Gleann-Page-Marks).
+	if err := markPages(ctx, ob, result, func(i int) int { return i + 1 }); err != nil {
+		return "", 0, err
+	}
 	var kept []string
 	for _, r := range result {
 		if strings.TrimSpace(r) != "" {
@@ -1173,11 +1177,25 @@ func (e *EIFDoclingEngine) convertPDFAllVLM(ctx context.Context, pdfPath string)
 	if len(pageMarkdowns) == 0 {
 		return "", 0, fmt.Errorf("no content extracted from pdf pages")
 	}
-	joined, err := joinBudgeted(ob, pageMarkdowns, "\n\n---\n\n")
+	pages, sep := len(pageMarkdowns), "\n\n---\n\n"
+	if PageMarksWanted(ctx) {
+		// The page marks (readRenderedPages) separate the pages: a blank page has none and leaves no separator.
+		var kept []string
+		for _, md := range pageMarkdowns {
+			if strings.TrimSpace(md) != "" {
+				kept = append(kept, md)
+			}
+		}
+		if len(kept) == 0 {
+			return "", pages, nil
+		}
+		pageMarkdowns, sep = kept, "\n\n"
+	}
+	joined, err := joinBudgeted(ob, pageMarkdowns, sep)
 	if err != nil {
 		return "", 0, err
 	}
-	return joined, len(pageMarkdowns), nil
+	return joined, pages, nil
 }
 
 // readRenderedPages renders pages first..last (1-based, 0 = all) and reads each
@@ -1206,6 +1224,16 @@ func (e *EIFDoclingEngine) readRenderedPages(ctx context.Context, ob *outBudget,
 		if err := chargeText(ob, mds[i]); err != nil {
 			return nil, err
 		}
+	}
+	// The page's own number, from its image's name (gleann's X-Gleann-Page-Marks).
+	pageNo := func(i int) int {
+		if n := extractPageNumber(imgs[i]); n > 0 {
+			return n
+		}
+		return max(first, 1) + i
+	}
+	if err := markPages(ctx, ob, mds, pageNo); err != nil {
+		return nil, err
 	}
 	return mds, nil
 }

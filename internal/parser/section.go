@@ -83,8 +83,9 @@ func ParseDocument(markdown, sourcePath, docFormat string, pageCount int) *Plugi
 		}
 	}
 
-	docTitle := inferTitle(markdown, headings)
-	docSummary := extractSummary(markdown, 200)
+	plain := WithoutPageMarks(markdown) // page marks are not the title, the summary or words of the document
+	docTitle := inferTitle(plain, headings)
+	docSummary := extractSummary(plain, 200)
 
 	docNode := Node{
 		Type: "Document",
@@ -93,7 +94,7 @@ func ParseDocument(markdown, sourcePath, docFormat string, pageCount int) *Plugi
 			"title":      docTitle,
 			"format":     docFormat,
 			"summary":    docSummary,
-			"word_count": len(strings.Fields(markdown)),
+			"word_count": len(strings.Fields(plain)),
 			"page_count": pageCount,
 		},
 	}
@@ -145,7 +146,7 @@ func ParseDocument(markdown, sourcePath, docFormat string, pageCount int) *Plugi
 				"heading":  docTitle,
 				"level":    0,
 				"content":  pre,
-				"summary":  extractSummary(pre, 200),
+				"summary":  extractSummary(WithoutPageMarks(pre), 200),
 				"doc_path": sourcePath,
 			},
 		})
@@ -190,7 +191,7 @@ func ParseDocument(markdown, sourcePath, docFormat string, pageCount int) *Plugi
 				"heading":  h.title,
 				"level":    h.level,
 				"content":  content,
-				"summary":  extractSummary(content, 200),
+				"summary":  extractSummary(WithoutPageMarks(content), 200),
 				"doc_path": sourcePath,
 			},
 		}

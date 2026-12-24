@@ -5,6 +5,9 @@
 ### Added
 - **Binary tensors for a remote inference server (`infer_binary` / `GLEANN_DOCS_INFER_BINARY`):** page data travels as raw bytes instead of numbers as text, with servers that support the binary tensor data extension, such as NVIDIA Triton. For a 960 by 960 page the request shrinks from 30 to 11 MB and encoding and decoding take a small part of the time. Off by default; `/health` names the form in use as `wire`.
 
+### Fixed
+- **Passages from PDFs have page numbers.** gleann asks for them (`X-Gleann-Page-Marks: 1`), but the plugin did not answer, so search results from PDFs named no page. It now marks where each page starts, for text layers and for scans; blank pages are left out and keep their number. Rebuild an index to get the numbers.
+
 ## [1.10.0] — 2026-12-23
 
 ### Security

@@ -191,6 +191,8 @@ Extracts structured hierarchy from a document.
 ```bash
 curl -F "file=@/path/to/report.pdf" http://localhost:<port>/convert
 ```
+With the header `X-Gleann-Page-Marks: 1`, which gleann sends, the text of each PDF page starts with a line
+`--- Page N ---`, from which gleann takes the page number of every passage. Pages without text get no line.
 
 **Response:**
 ```json
