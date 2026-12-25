@@ -48,7 +48,7 @@ func readsFixture(md string) bool {
 func TestTurnedPagesAreRead(t *testing.T) {
 	p := newTestParser(t, "latin")
 	page := loadFixture(t)
-	for _, o := range []int{turnHalf, turnRight, turnLeft} {
+	for _, o := range []int{TurnHalf, TurnRight, TurnLeft} {
 		md, err := p.ParsePage(context.Background(), Upright(page, o))
 		if err != nil || !readsFixture(md) {
 			t.Errorf("orientation %d: %v\n%s", o, err, md)
@@ -59,7 +59,7 @@ func TestTurnedPagesAreRead(t *testing.T) {
 // With the real models: a tilt read from a drawing must not spoil a level page.
 func TestLevelIsRefusedWhenThePageReadsWorse(t *testing.T) {
 	p := newTestParser(t, "latin")
-	p.opts.Level = func(img image.Image) image.Image { return Upright(img, turnHalf) }
+	p.opts.Level = func(img image.Image) image.Image { return Upright(img, TurnHalf) }
 	page := loadFixture(t)
 	got, err := p.levelled(context.Background(), page)
 	if err != nil || got != page {
@@ -81,5 +81,30 @@ func TestTextOnlyInAPictureIsKept(t *testing.T) {
 	}
 	if md, err := p.ParsePage(context.Background(), img); err != nil || strings.TrimSpace(md) != "Tiny label 42" {
 		t.Errorf("got %q, %v", md, err)
+	}
+}
+
+func TestPickTurn(t *testing.T) {
+	for _, c := range []struct {
+		name               string
+		page               float32
+		half, right, left  float32
+		want, wantAttempts int
+	}{
+		{"upside down", 0.7, 0.95, 0, 0, TurnHalf, 1},
+		{"clockwise", 0.2, 0.3, 0.95, 0, TurnRight, 2},
+		{"counter-clockwise", 0, 0, 0.5, 0.95, TurnLeft, 3},
+		{"the better of two", 0, 0, 0.65, 0.9, TurnLeft, 3},
+		{"no clear step", 0.7, 0.85, 0.85, 0.85, 0, 3},
+		{"nothing reads", 0, 0.5, 0.5, 0.5, 0, 3},
+	} {
+		n := 0
+		got, err := PickTurn(c.page, []int{TurnHalf, TurnRight, TurnLeft}, func(o int) (float32, error) {
+			n++
+			return map[int]float32{TurnHalf: c.half, TurnRight: c.right, TurnLeft: c.left}[o], nil
+		})
+		if err != nil || got != c.want || n != c.wantAttempts {
+			t.Errorf("%s: turn %d after %d attempts (%v), want %d after %d", c.name, got, n, err, c.want, c.wantAttempts)
+		}
 	}
 }

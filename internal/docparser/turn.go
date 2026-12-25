@@ -7,16 +7,18 @@ import (
 	"sort"
 )
 
-// EXIF orientations of a page that was scanned sideways or upside down.
+// EXIF orientations of a page that was scanned sideways or upside down (see Upright).
 const (
-	turnHalf  = 3 // turn by 180 degrees
-	turnRight = 6 // turn by 90 degrees clockwise
-	turnLeft  = 8 // turn by 90 degrees counter-clockwise
+	TurnHalf  = 3 // turn by 180 degrees
+	TurnRight = 6 // turn by 90 degrees clockwise
+	TurnLeft  = 8 // turn by 90 degrees counter-clockwise
 )
 
 const (
-	turnSample  = 5   // lines read to tell which way up a page is
-	turnReads   = 0.8 // mean confidence at which the lines are the right way up
+	// TurnSample is how many lines are read to tell which way up a page is.
+	TurnSample = 5
+	// TurnReads is the mean confidence at which lines are the right way up.
+	TurnReads   = 0.8
 	turnMinGain = 0.2 // what a turn must add to it
 )
 
@@ -33,28 +35,37 @@ func (p *Parser) pageTurn(ctx context.Context, img image.Image, lines []image.Re
 			wide += r.Dx()
 		}
 	}
-	turns := []int{turnHalf}
+	turns := []int{TurnHalf}
 	if tall > 2*wide {
-		turns = []int{turnRight, turnLeft}
+		turns = []int{TurnRight, TurnLeft}
 	}
 	if len(lines) == 0 {
 		return 0, nil
 	}
 	read := func(turn int) (float32, error) { return p.sampleConf(ctx, img, lines, turn) }
-	best, turn := float32(0), 0
+	best := float32(0)
 	if len(turns) == 1 { // a sideways line reads as nothing or noise: no need to try
 		var err error
-		if best, err = read(0); err != nil || best >= turnReads {
+		if best, err = read(0); err != nil || best >= TurnReads {
 			return 0, err
 		}
 	}
+	return PickTurn(best, turns, read)
+}
+
+// PickTurn tries the turns in order and returns the orientation that reads better than best, the confidence of the
+// page as it is, by a clear step; 0 when none does. It stops at the first turn that reads well.
+func PickTurn(best float32, turns []int, read func(turn int) (float32, error)) (int, error) {
+	turn := 0
 	for _, o := range turns {
 		conf, err := read(o)
 		if err != nil {
 			return 0, err
 		}
-		if conf > best+turnMinGain && conf >= turnReads-turnMinGain {
-			best, turn = conf, o
+		if conf > best+turnMinGain && conf >= TurnReads-turnMinGain {
+			if best, turn = conf, o; conf >= TurnReads {
+				break // no other turn can add turnMinGain
+			}
 		}
 	}
 	return turn, nil
@@ -68,7 +79,7 @@ func (p *Parser) sampleConf(ctx context.Context, img image.Image, lines []image.
 	}
 	sample := append([]image.Rectangle(nil), lines...)
 	sort.SliceStable(sample, func(i, j int) bool { return shape(sample[i]) > shape(sample[j]) })
-	sample = sample[:min(len(sample), turnSample)]
+	sample = sample[:min(len(sample), TurnSample)]
 	if len(sample) == 0 {
 		return 0, nil
 	}

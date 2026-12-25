@@ -134,13 +134,19 @@ type page struct {
 	blocks []pageBlock
 	skew   float64 // degrees the page was turned to level its rows; boxes are on the turned page
 	w, h   int     // size of the page (the turned one is the same size)
+	conf   float32 // how well the most line-like lines read (sampleConf)
+	chars  int     // characters in lines that read well (readChars)
 }
 
 func (p *Parser) read(ctx context.Context, img image.Image) (*page, error) {
+	t0 := time.Now()
+	return p.readGray(ctx, FromImage(img), t0)
+}
+
+// readGray reads the page g; t0 is when the work on it began (for the timings).
+func (p *Parser) readGray(ctx context.Context, g *Gray, t0 time.Time) (*page, error) {
 	p.m.ctx = ctx // the caller holds p.mu: one page at a time
 	defer p.scheduleUnload()
-	t0 := time.Now()
-	g := FromImage(img)
 	skew := 0.0
 	if !p.NoDeskew {
 		if a := EstimateSkew(g); math.Abs(a) >= deskewMin {
@@ -180,7 +186,7 @@ func (p *Parser) read(ctx context.Context, img image.Image) (*page, error) {
 	if err != nil {
 		return nil, err
 	}
-	pg := &page{lines: lines, layout: lay, skew: skew, w: g.W, h: g.H}
+	pg := &page{lines: lines, layout: lay, skew: skew, w: g.W, h: g.H, conf: sampleConf(rec), chars: readChars(rec)}
 	if len(lines) >= 2 {
 		pg.blocks = pageBlocks(lines, lay)
 	}
@@ -205,9 +211,26 @@ func (p *Parser) ParsePage(ctx context.Context, img image.Image) (string, error)
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
-	pg, err := p.read(ctx, img)
+	t0 := time.Now()
+	g := FromImage(img)
+	pg, err := p.readGray(ctx, g, t0)
 	if err != nil {
 		return "", err
+	}
+	if !p.NoDeskew && pg.conf < docparser.TurnReads { // the right way up in nearly every scan: then nothing is tried
+		turn, err := p.pageTurn(ctx, g, pg.conf)
+		if err != nil {
+			return "", err
+		}
+		if turn != 0 {
+			turned, err := p.readGray(ctx, g.turn(turn), time.Now())
+			if err != nil {
+				return "", err
+			}
+			if turned.chars > pg.chars { // else a sideways stamp or axis title spoke for the page
+				pg = turned
+			}
+		}
 	}
 	if len(pg.lines) < 2 {
 		var t []string

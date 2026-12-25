@@ -174,6 +174,11 @@ What the 1.2.0 port does:
   row-by-row ink profile changes. The angles of a pass are scored in parallel (at most 8 goroutines). A tilt of
   0.3 degrees or more is corrected with a bilinear warp that equals OpenCV 4.x `warpAffine` byte for byte; table
   boxes are mapped back onto the page as it was given. `GLEANN_INDRA_DESKEW=0` switches the correction off.
+- **Turned pages.** A page scanned at 90, 180 or 270 degrees reads as noise or nothing. When the five most
+  line-like lines of a page have a mean confidence under 0.8, five lines are read in each other orientation, and
+  the page is read again in the one that is clearly better (the rule of the default OCR). That reading is taken
+  when it has more well-read characters than the first one. An upright page that reads well is read once. Only whole pages read by OCR are turned, not the regions of a page with a text layer.
+  `GLEANN_INDRA_DESKEW=0` switches this off too.
 - **Timings.** `GLEANN_INDRA_TIMINGS=1` logs, per page, the time of grey conversion plus deskew, detection,
   and recognition plus reading order.
 

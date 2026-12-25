@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+### Fixed
+- **Turned scans are read with Indra too:** a page scanned at 90, 180 or 270 degrees gave nothing or noise. A page that reads badly is now tried in the other orientations; an upright page is read once, as before. `GLEANN_INDRA_DESKEW=0` switches it off with the levelling.
+
 ## [1.10.2] — 2026-12-25
 
 ### Added
