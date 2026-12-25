@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [1.10.3] — 2026-12-25
+
 ### Fixed
 - **Turned scans are read with Indra too:** a page scanned at 90, 180 or 270 degrees gave nothing or noise. A page that reads badly is now tried in the other orientations; an upright page is read once, as before. A stamp along the edge no longer passes for the text of a sideways page. `GLEANN_INDRA_DESKEW=0` switches it off with the levelling.
 - **Sideways pages of numbers:** digits read fairly well upside down too, and the default OCR and Indra took the first turn that read well. Both sideways turns are compared now.
