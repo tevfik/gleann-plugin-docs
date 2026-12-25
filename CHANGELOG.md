@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [1.10.2] — 2026-12-25
+
 ### Added
 - **`page_marks` in the `/convert` answer:** `true` when the plugin wrote the `--- Page N ---` lines itself, so gleann can tell them from a line of the document that looks the same.
 - **`/health`** has `ready`, `uploading` for each class, `config_error` when the settings file or a value in it is not used, and `binary_refused` when the inference server does not take binary tensors.
