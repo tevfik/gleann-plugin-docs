@@ -86,25 +86,23 @@ func TestTextOnlyInAPictureIsKept(t *testing.T) {
 
 func TestPickTurn(t *testing.T) {
 	for _, c := range []struct {
-		name               string
-		page               float32
-		half, right, left  float32
-		want, wantAttempts int
+		name              string
+		page              float32
+		half, right, left float32
+		want              int
 	}{
-		{"upside down", 0.7, 0.95, 0, 0, TurnHalf, 1},
-		{"clockwise", 0.2, 0.3, 0.95, 0, TurnRight, 2},
-		{"counter-clockwise", 0, 0, 0.5, 0.95, TurnLeft, 3},
-		{"the better of two", 0, 0, 0.65, 0.9, TurnLeft, 3},
-		{"no clear step", 0.7, 0.85, 0.85, 0.85, 0, 3},
-		{"nothing reads", 0, 0.5, 0.5, 0.5, 0, 3},
+		{"upside down", 0.7, 0.95, 0, 0, TurnHalf},
+		{"clockwise", 0.2, 0.3, 0.95, 0, TurnRight},
+		{"counter-clockwise", 0, 0, 0.5, 0.95, TurnLeft},
+		{"digits read well upside down too", 0, 0, 0.8, 1, TurnLeft},
+		{"no clear step", 0.7, 0.85, 0.85, 0.85, 0},
+		{"nothing reads", 0, 0.5, 0.5, 0.5, 0},
 	} {
-		n := 0
 		got, err := PickTurn(c.page, []int{TurnHalf, TurnRight, TurnLeft}, func(o int) (float32, error) {
-			n++
 			return map[int]float32{TurnHalf: c.half, TurnRight: c.right, TurnLeft: c.left}[o], nil
 		})
-		if err != nil || got != c.want || n != c.wantAttempts {
-			t.Errorf("%s: turn %d after %d attempts (%v), want %d after %d", c.name, got, n, err, c.want, c.wantAttempts)
+		if err != nil || got != c.want {
+			t.Errorf("%s: turn %d (%v), want %d", c.name, got, err, c.want)
 		}
 	}
 }

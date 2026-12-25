@@ -136,6 +136,7 @@ type page struct {
 	w, h   int     // size of the page (the turned one is the same size)
 	conf   float32 // how well the most line-like lines read (sampleConf)
 	chars  int     // characters in lines that read well (readChars)
+	thin   bool    // the lines hold little of the ink on the page (thinLines)
 }
 
 func (p *Parser) read(ctx context.Context, img image.Image) (*page, error) {
@@ -187,6 +188,7 @@ func (p *Parser) readGray(ctx context.Context, g *Gray, t0 time.Time) (*page, er
 		return nil, err
 	}
 	pg := &page{lines: lines, layout: lay, skew: skew, w: g.W, h: g.H, conf: sampleConf(rec), chars: readChars(rec)}
+	pg.thin = pg.chars < turnFewChars && thinLines(g, boxes)
 	if len(lines) >= 2 {
 		pg.blocks = pageBlocks(lines, lay)
 	}
@@ -217,19 +219,9 @@ func (p *Parser) ParsePage(ctx context.Context, img image.Image) (string, error)
 	if err != nil {
 		return "", err
 	}
-	if !p.NoDeskew && pg.conf < docparser.TurnReads { // the right way up in nearly every scan: then nothing is tried
-		turn, err := p.pageTurn(ctx, g, pg.conf)
-		if err != nil {
+	if !p.NoDeskew {
+		if pg, err = p.upright(ctx, g, pg); err != nil {
 			return "", err
-		}
-		if turn != 0 {
-			turned, err := p.readGray(ctx, g.turn(turn), time.Now())
-			if err != nil {
-				return "", err
-			}
-			if turned.chars > pg.chars { // else a sideways stamp or axis title spoke for the page
-				pg = turned
-			}
 		}
 	}
 	if len(pg.lines) < 2 {

@@ -53,19 +53,18 @@ func (p *Parser) pageTurn(ctx context.Context, img image.Image, lines []image.Re
 	return PickTurn(best, turns, read)
 }
 
-// PickTurn tries the turns in order and returns the orientation that reads better than best, the confidence of the
-// page as it is, by a clear step; 0 when none does. It stops at the first turn that reads well.
-func PickTurn(best float32, turns []int, read func(turn int) (float32, error)) (int, error) {
-	turn := 0
+// PickTurn tries every turn and returns the orientation that reads best, 0 when none reads better than page, the
+// confidence of the page as it is, by a clear step. The first turn that reads well is not enough: digits read well
+// upside down too, only less well than the right way up.
+func PickTurn(page float32, turns []int, read func(turn int) (float32, error)) (int, error) {
+	best, turn := float32(0), 0
 	for _, o := range turns {
 		conf, err := read(o)
 		if err != nil {
 			return 0, err
 		}
-		if conf > best+turnMinGain && conf >= TurnReads-turnMinGain {
-			if best, turn = conf, o; conf >= TurnReads {
-				break // no other turn can add turnMinGain
-			}
+		if conf > best && conf > page+turnMinGain && conf >= TurnReads-turnMinGain {
+			best, turn = conf, o
 		}
 	}
 	return turn, nil

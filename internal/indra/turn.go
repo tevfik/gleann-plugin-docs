@@ -3,22 +3,118 @@ package indra
 import (
 	"context"
 	"sort"
+	"time"
 
 	"github.com/tevfik/gleann-plugin-docs/internal/docparser"
 )
 
-// turnMinChars is what a line must hold to count as read: a rule or a speck reads as one sure character.
-const turnMinChars = 3
+const (
+	// turnMinChars is what a line must hold to count as read: a rule or a speck reads as one sure character.
+	turnMinChars = 3
+	// turnFewChars is the text above which a page that reads well is not questioned; a stamp has less.
+	turnFewChars = 200
+	// turnThinInk is the share of a page's ink its lines hold at least when they are the text of the page.
+	turnThinInk = 0.3
+)
 
-// pageTurn returns the orientation in which a page that read badly (conf) can be read, 0 when no turn helps. The
-// detector finds lines on a page that is upside down, but only noise or nothing on a sideways one, so the lines are
-// looked for again on each turn's axis. The rule is the default OCR's (docparser.PickTurn).
-func (p *Parser) pageTurn(ctx context.Context, g *Gray, conf float32) (int, error) {
+// upright returns the reading of g in the orientation that gives its text: pg, the reading of the page as it is,
+// unless another one is clearly better. A page is questioned when its lines read badly, and when the few lines it has
+// hold little of its ink: on a sideways page the detector finds only what was written along the edge, a stamp say,
+// and that may read well.
+func (p *Parser) upright(ctx context.Context, g *Gray, pg *page) (*page, error) {
+	if pg.conf >= docparser.TurnReads && !pg.thin { // nearly every scan: nothing is tried
+		return pg, nil
+	}
+	turns, err := p.pageTurns(ctx, g, pg)
+	if err != nil {
+		return nil, err
+	}
+	best, atLeast := pg, pg.chars
+	if pg.conf >= docparser.TurnReads {
+		atLeast *= 2 // a caption stays, however long the axis title next to it is
+	}
+	for _, turn := range turns {
+		turned, err := p.readGray(ctx, g.turn(turn), time.Now())
+		if err != nil {
+			return nil, err
+		}
+		if turned.chars > atLeast { // else a sideways stamp or axis title spoke for the page
+			best, atLeast = turned, turned.chars
+		}
+	}
+	return best, nil
+}
+
+// pageTurns returns the orientations in which the page may be the right way up, none when no turn helps. The detector
+// finds lines on a page that is upside down, but only noise or nothing on a sideways one, so the lines are looked for
+// again on each turn's axis. The rule is the default OCR's (docparser.PickTurn).
+func (p *Parser) pageTurns(ctx context.Context, g *Gray, pg *page) ([]int, error) {
 	p.m.ctx = ctx // the caller holds p.mu
 	if blank(g) {
-		return 0, nil
+		return nil, nil
 	}
-	return docparser.PickTurn(conf, []int{docparser.TurnHalf, docparser.TurnRight, docparser.TurnLeft}, p.turnReader(g))
+	read := p.turnReader(g)
+	var out []int
+	if pg.conf < docparser.TurnReads {
+		half, err := docparser.PickTurn(pg.conf, []int{docparser.TurnHalf}, read)
+		if err != nil {
+			return nil, err
+		}
+		if half != 0 {
+			out = append(out, half)
+			if !pg.thin {
+				return out, nil
+			}
+		}
+	}
+	conf := pg.conf
+	if pg.thin {
+		conf = 0 // it is not the confidence of the page's text
+	}
+	side, err := docparser.PickTurn(conf, []int{docparser.TurnRight, docparser.TurnLeft}, read)
+	if err != nil {
+		return nil, err
+	}
+	if side != 0 {
+		out = append(out, side)
+	}
+	return out, nil
+}
+
+// thinLines reports whether the boxes hold less than turnThinInk of the ink of the page: the pixels that stand out
+// from its background, the most common shade.
+func thinLines(g *Gray, boxes []Box) bool {
+	const step = 48 // paper noise and shadows stay under it
+	var hist [256]int
+	for _, v := range g.Pix {
+		hist[v]++
+	}
+	paper := 0
+	for v, n := range hist {
+		if n > hist[paper] {
+			paper = v
+		}
+	}
+	var ink [256]bool
+	all := 0
+	for v, n := range hist {
+		if v < paper-step || v > paper+step {
+			ink[v] = true
+			all += n
+		}
+	}
+	in := 0
+	for _, b := range boxes {
+		x0, x1 := max(0, int(b.X0)), min(g.W, int(b.X1+1))
+		for y := max(0, int(b.Y0)); y < min(g.H, int(b.Y1+1)); y++ {
+			for x := x0; x < x1; x++ {
+				if ink[g.Pix[y*g.W+x]] {
+					in++
+				}
+			}
+		}
+	}
+	return float64(in) < turnThinInk*float64(all)
 }
 
 // turnReader returns the function that reads a sample of g's lines in an orientation. The two turns of one axis share
