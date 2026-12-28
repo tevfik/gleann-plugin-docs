@@ -80,7 +80,8 @@ func TestCTCGreedy(t *testing.T) {
 	for _, c := range []int{1, 1, 0, 1, 2, 2, 0, 3, 2} { // a a _ a b b _ ' ' b
 		probs = append(probs, step(c)...)
 	}
-	text, conf := ctcGreedy(probs, 9, len(dict), dict)
+	ln := ctcGreedy(probs, 9, len(dict), dict)
+	text, conf := ln.Text, ln.Conf
 	// Repeats collapse, a blank separates a genuine double letter.
 	if text != "aab b" {
 		t.Errorf("text = %q, want %q", text, "aab b")
@@ -89,16 +90,16 @@ func TestCTCGreedy(t *testing.T) {
 		t.Errorf("conf = %v", conf)
 	}
 
-	if text, conf := ctcGreedy(step(0), 1, len(dict), dict); text != "" || conf != 0 {
-		t.Errorf("all-blank output should be empty, got %q/%v", text, conf)
+	if ln := ctcGreedy(step(0), 1, len(dict), dict); ln.Text != "" || ln.Conf != 0 {
+		t.Errorf("all-blank output should be empty, got %q/%v", ln.Text, ln.Conf)
 	}
 }
 
 func TestCTCGreedyIgnoresClassesOutsideTheDictionary(t *testing.T) {
 	// A model with more classes than the dictionary has entries must not panic.
 	probs := []float32{0, 0, 0, 0.9}
-	if text, _ := ctcGreedy(probs, 1, 4, []string{"", "a"}); text != "" {
-		t.Errorf("text = %q", text)
+	if ln := ctcGreedy(probs, 1, 4, []string{"", "a"}); ln.Text != "" {
+		t.Errorf("text = %q", ln.Text)
 	}
 }
 

@@ -7,10 +7,12 @@ import (
 	"image/color"
 	"image/draw"
 	"math"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	ort "github.com/yalue/onnxruntime_go"
 )
@@ -49,6 +51,8 @@ type TextLine struct {
 	Rect image.Rectangle // in the coordinates of the image passed to ReadBlock
 	Text string
 	Conf float32
+
+	twin []float32 // per rune of Text: the odds of the other letter for i and I (readTurkish)
 }
 
 // OCROptions tunes detection. The zero value of a field selects its default.
@@ -380,17 +384,17 @@ func (o *OCR) Recognize(ctx context.Context, line image.Image) (string, float32,
 	if b.Dx() < 2 || b.Dy() < 2 {
 		return "", 0, nil
 	}
-	texts, confs, err := o.recognizeBatch(ctx, []image.Image{line})
+	read, err := o.recognizeBatch(ctx, []image.Image{line})
 	if err != nil {
 		return "", 0, err
 	}
-	return texts[0], confs[0], nil
+	return read[0].Text, read[0].Conf, nil
 }
 
 // recognizeBatch reads several line crops in one model call. Each crop is
 // scaled to height recHeight and the batch is right-padded with zeros (the
 // normalised mean) to the widest one, as PaddleOCR does.
-func (o *OCR) recognizeBatch(ctx context.Context, crops []image.Image) ([]string, []float32, error) {
+func (o *OCR) recognizeBatch(ctx context.Context, crops []image.Image) ([]TextLine, error) {
 	widths := make([]int, len(crops))
 	maxW := 0
 	for i, c := range crops {
@@ -410,27 +414,42 @@ func (o *OCR) recognizeBatch(ctx context.Context, crops []image.Image) ([]string
 
 	all, steps, classes, err := o.rec.Run(ctx, data, len(crops), maxW)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	if len(all) < len(crops)*steps*classes {
-		return nil, nil, fmt.Errorf("the recogniser returned too few values")
+		return nil, fmt.Errorf("the recogniser returned too few values")
 	}
-	texts := make([]string, len(crops))
-	confs := make([]float32, len(crops))
+	read := make([]TextLine, len(crops))
 	for i := range crops {
-		texts[i], confs[i] = ctcGreedy(all[i*steps*classes:(i+1)*steps*classes], steps, classes, o.dict)
+		read[i] = ctcGreedy(all[i*steps*classes:(i+1)*steps*classes], steps, classes, o.dict)
 	}
-	return texts, confs, nil
+	return read, nil
 }
 
 // ctcGreedy decodes T x C class probabilities: best class per step, repeats
-// collapsed, blanks (class 0) removed. It returns the text and the mean
-// probability of the emitted characters.
-func ctcGreedy(probs []float32, steps, classes int, dict []string) (string, float32) {
+// collapsed, blanks (class 0) removed, and a ş or ı put back that lost to the
+// blank. The line has the text, the mean probability of the characters read and the
+// odds that readTurkish needs.
+func ctcGreedy(probs []float32, steps, classes int, dict []string) TextLine {
 	var sb strings.Builder
-	var sum float32
-	var n int
-	prev := -1
+	var ln TextLine
+	var sum, p, twin float32 // p and twin are those of the last character
+	twinOf, shy := twins(dict), []int{slices.Index(dict, "ş"), slices.Index(dict, "ı")}
+	last, lost, seen := 0, 0, float32(unread) // the last character, the one lost since
+	// A lost letter next to itself or its twin is only the edge of that one.
+	edge := func(class int) bool { return class == lost || twinOf[class] == lost }
+	emit := func(class int) {
+		if lost > 0 && !edge(last) && !edge(class) {
+			sb.WriteString(dict[lost])
+			ln.twin = append(ln.twin, 0)
+		}
+		lost, seen = 0, unread
+		if last = class; class > 0 && class < len(dict) {
+			sb.WriteString(dict[class])
+			ln.twin = append(ln.twin, make([]float32, utf8.RuneCountInString(dict[class]))...)
+		}
+	}
+	prev, n := -1, 0
 	for t := 0; t < steps; t++ {
 		row := probs[t*classes : (t+1)*classes]
 		best := 0
@@ -439,17 +458,29 @@ func ctcGreedy(probs []float32, steps, classes int, dict []string) (string, floa
 				best = c
 			}
 		}
-		if best != 0 && best != prev && best < len(dict) {
-			sb.WriteString(dict[best])
-			sum += row[best]
+		if best == 0 {
+			for _, c := range shy {
+				if c > 0 && c < classes && row[c] > seen {
+					lost, seen = c, row[c]
+				}
+			}
+		} else if best != prev {
+			emit(best)
+			p, twin = row[best], 0
+			sum += p
 			n++
+		}
+		if other, ok := twinOf[best]; ok && other < classes {
+			twin = max(twin, row[other])
+			ln.twin[len(ln.twin)-1] = twinOdds(twin, p)
 		}
 		prev = best
 	}
-	if n == 0 {
-		return "", 0
+	if n > 0 {
+		emit(0)
+		ln.Text, ln.Conf = sb.String(), sum/float32(n)
 	}
-	return sb.String(), sum / float32(n)
+	return ln
 }
 
 // ReadBlock detects and reads every text line of img. Lines are recognised by
@@ -536,14 +567,15 @@ func (o *OCR) recognizeAligned(ctx context.Context, img image.Image, rects []ima
 				crops[k] = cropImage(img, rects[idx])
 			}
 			start := time.Now()
-			texts, confs, err := o.recognizeBatch(ctx, crops)
+			read, err := o.recognizeBatch(ctx, crops)
 			recTime[bi] = time.Since(start)
 			if err != nil {
 				failOnce.Do(func() { firstErr = err; cancel() })
 				return
 			}
 			for k, idx := range batch {
-				lines[idx] = TextLine{Rect: rects[idx], Text: texts[k], Conf: confs[k]}
+				read[k].Rect = rects[idx]
+				lines[idx] = read[k]
 			}
 		}(bi, batch)
 	}

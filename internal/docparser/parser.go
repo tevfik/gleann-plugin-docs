@@ -177,6 +177,7 @@ func (p *Parser) ReadRegion(ctx context.Context, img image.Image, rect image.Rec
 	if err != nil {
 		return "", err
 	}
+	readTurkish(lines)
 	var words []string
 	for _, ln := range keepConfident(lines) {
 		words = append(words, strings.TrimSpace(ln.Text))
@@ -375,6 +376,12 @@ func (p *Parser) parsePageBlocks(ctx context.Context, img image.Image, mayTurn b
 		return nil, t, err
 	}
 
+	read := [][]TextLine{recognised}
+	for _, it := range retry {
+		read = append(read, it.lines)
+	}
+	readTurkish(read...)
+
 	var kept []ParsedBlock
 	for _, it := range items {
 		res := ParsedBlock{BBox: it.box, Markdown: it.md, Source: it.source}
@@ -396,6 +403,7 @@ func (p *Parser) parsePageBlocks(ctx context.Context, img image.Image, mayTurn b
 		if err != nil {
 			return nil, t, err
 		}
+		readTurkish(lines)
 		lines = keepConfident(lines)
 		t.Lines += len(lines)
 		if md, source := assembleBlock(TypeText, lines, true); strings.TrimSpace(md) != "" {

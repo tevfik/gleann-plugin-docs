@@ -72,7 +72,7 @@ back to layout + PP-OCR when that is installed, so scanned pages are never silen
 
 | Engine | Weight size | 150-DPI CPU latency | Turkish & Latin diacritics (`ı/i`, `ş/s`, `ğ/g`) | Tables & layout | License |
 | --- | --- | --- | --- | --- | --- |
-| `layout-latin` (`PP-OCRv5`, default) | ~20 MB | ~0.99 s / page | Good on clean prints; can drop dotless `ı` on noisy scans | Layout blocks + Markdown/HTML tables | Apache-2.0 |
+| `layout-latin` (`PP-OCRv5`, default) | ~20 MB | ~0.99 s / page | Good: `ı`, `İ` and `ş` are corrected in Turkish text | Layout blocks + Markdown/HTML tables | Apache-2.0 |
 | `indra` (Indra OCR 1.2.0) | 8.3 MB | **~0.41 s / page (~2.5× faster)** | **High accuracy** (deskew + 347/1698-class recogniser) | Reading-order model + clean HTML/Markdown tables | Datalab modified OpenRAIL-M (free under USD 5M revenue/funding & non-competing use) |
 | `tesseract` (`tur+eng`) | external pkg | ~0.8–1.5 s / page | High with `tesseract-ocr-tur` installed | Plain reading order (no layout/figure blocks) | Apache-2.0 |
 
@@ -369,11 +369,14 @@ documents were measured at several resolutions. (The older `chinese` recogniser 
 
 ## Known limitations
 
-- **Turkish ı / İ.** The recogniser often confuses dotless `ı` with `i` and `İ` with `I`
-  (`yaşıyoruz` → `yaşiyoruz`, `İstanbul` → `Istanbul`). Folding these letters is worth about 9 points of
-  word recall on the Turkish paper (70.9 % → 79.7 %). Other Turkish letters (`ç ğ ö ş ü`) are read
-  reliably. Search that must match exactly should normalise these letters; the integration test records
-  the behaviour and does not assert it.
+- **Turkish letters.** The recogniser is shy of `ı`, `İ` and `ş` (`yaşıyoruz` → `yaşiyoruz`,
+  `İstanbul` → `Istanbul`, `düşük` → `düük`). The plugin puts a `ş` or `ı` back that lost
+  narrowly to a blank, and on Turkish pages chooses `ı`/`i` and `İ`/`I` again from the probabilities of the
+  recogniser and vowel harmony (`turkish.go`). Words read exactly right, on made-up
+  scans of 12 pages in six typefaces that were not used for tuning: 79 % → 97 % at 200 dpi, 76 % → 94 % at
+  130 dpi with blur and noise. What is left: `Ğ` → `G` in capitals, `İ` → `i` at the start of a word, and
+  a few borrowed words that break vowel harmony (`Afrika` → `Afrıka`). The figures for Turkish documents
+  above are from before this correction.
 - **Equations are not read.** There is no formula class in the layout model; equations come out as
   scrambled text or nothing.
 - **Tables are rebuilt from OCR boxes**, which works for regular ruled tables (a synthetic table was
@@ -461,4 +464,3 @@ models run in float32.
 3. Evaluate the Granite deep path separately, starting with whether the `.eifm` model accepts box-guided prompts.
 4. Replace the OCR-grid table fallback with a table-structure model, and add a layout model that knows
    references, headers and formulas (PP-DocLayout-S/L ONNX).
-5. Normalise `ı/İ` for Turkish search, or add a dictionary-based correction pass.
