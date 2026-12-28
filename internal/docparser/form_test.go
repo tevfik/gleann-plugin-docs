@@ -50,6 +50,31 @@ func TestIsFormChart(t *testing.T) {
 	}
 }
 
+// The rows of a table with short cells only are text too.
+func TestIsFormShortCells(t *testing.T) {
+	table := []image.Rectangle{ // "Name | Ali" and so on, as the model finds them
+		image.Rect(94, 257, 149, 307), image.Rect(636, 259, 681, 307),
+		image.Rect(95, 329, 199, 375), image.Rect(636, 323, 730, 373),
+		image.Rect(95, 397, 205, 448), image.Rect(636, 397, 715, 446),
+		image.Rect(95, 468, 179, 516), image.Rect(636, 467, 708, 517),
+	}
+	var panels []image.Rectangle
+	if !isForm(table) {
+		t.Error("a table with short cells")
+	}
+	// Two charts side by side: numbers at the left of each and below them.
+	for i := range 9 {
+		left := 60 // of "9000000"; "0" is short
+		if i == 8 {
+			left = 140
+		}
+		panels = append(panels, image.Rect(left, 200+50*i, 150, 220+50*i), image.Rect(left+600, 200+50*i, 750, 220+50*i))
+	}
+	if isForm(panels) {
+		t.Error("two charts are no form")
+	}
+}
+
 func TestHeadingHeight(t *testing.T) {
 	boxes, table, _ := billLines()
 	if h := headingHeight(append(boxes, table...)); h != 33 {

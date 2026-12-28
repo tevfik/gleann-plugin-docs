@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+### Fixed
+- **Scanned tables with short cells only are read.** A bill whose table holds nothing but entries like "Due date | 15.11.2026" was still taken for a picture when a box with text stood below the table, and all of its rows were lost. Rows with names in the first column now count as a table. Charts are left out as before, also several side by side.
+
 ## [1.10.4] — 2026-12-28
 
 ### Fixed

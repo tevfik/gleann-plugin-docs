@@ -19,6 +19,10 @@ const (
 // isForm reports whether the lines found in a figure are text and not the labels of
 // a chart or a drawing.
 func isForm(lines []image.Rectangle) bool {
+	return isText(lines) || isTable(lines)
+}
+
+func isText(lines []image.Rectangle) bool {
 	text := 0
 	for _, l := range lines {
 		if l.Dx() >= formLine*l.Dy() {
@@ -26,6 +30,33 @@ func isForm(lines []image.Rectangle) bool {
 		}
 	}
 	return text >= formMinLines && float64(text) >= formShare*float64(len(lines))
+}
+
+// isTable finds the tables whose cells are all short ("Due date | 15.11.2026"). The
+// numbers at the axes of two charts side by side stand in rows and columns as well,
+// but they end at the axis, where the names in a table begin at the same place and
+// differ in length.
+func isTable(lines []image.Rectangle) bool {
+	tables, _ := formParts(lines)
+	cells := 0
+	for _, t := range tables {
+		if hasNames(lineRows(t)) {
+			cells += len(t)
+		}
+	}
+	return cells > 0 && 2*cells >= len(lines)
+}
+
+// hasNames reports whether the first cells of the rows are names and not numbers.
+func hasNames(rows [][]image.Rectangle) bool {
+	first := rows[0][0]
+	minLeft, maxLeft, minRight, maxRight := first.Min.X, first.Min.X, first.Max.X, first.Max.X
+	for _, r := range rows {
+		minLeft, maxLeft = min(minLeft, r[0].Min.X), max(maxLeft, r[0].Min.X)
+		minRight, maxRight = min(minRight, r[0].Max.X), max(maxRight, r[0].Max.X)
+	}
+	off := first.Dy() / 2
+	return maxLeft-minLeft <= off && maxRight-minRight > off
 }
 
 // formParts splits the lines of a form into tables and paragraphs.
