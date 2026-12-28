@@ -261,7 +261,24 @@ func (p *Parser) parsePageBlocks(ctx context.Context, img image.Image, mayTurn b
 	// Work items: layout blocks with their lines, plus groups of uncovered lines.
 	perBlock, uncovered := assignLines(pageLines, boxes, b)
 	items := make([]*workItem, 0, len(boxes))
+	recovered := func(kind ElementType, rects []image.Rectangle) *workItem {
+		r := unionRect(rects)
+		return &workItem{
+			box:   BoundingBox{Rect: r, NormCoords: normalize(r.Sub(b.Min), b.Dx(), b.Dy()), Type: kind, Confidence: 0.5},
+			rects: rects, recovered: true,
+		}
+	}
 	for i, box := range boxes {
+		if box.Type == TypeFigure && !p.opts.DisableRecovery && isForm(perBlock[i]) {
+			tables, paragraphs := formParts(perBlock[i])
+			for _, t := range tables {
+				items = append(items, recovered(TypeTable, t))
+			}
+			for _, g := range paragraphs {
+				items = append(items, recovered(TypeText, g))
+			}
+			continue
+		}
 		items = append(items, &workItem{box: box, rects: perBlock[i]})
 	}
 	switch {
@@ -270,19 +287,16 @@ func (p *Parser) parsePageBlocks(ctx context.Context, img image.Image, mayTurn b
 			// Per line, before grouping: otherwise a running header glues itself
 			// to the first paragraph below it.
 			body := uncovered[:0:0]
+			large := headingHeight(pageLines)
 			for _, ln := range uncovered {
-				if !isFurniture(ln, b) {
+				if !isFurniture(ln, b) || ln.Dy() >= large && ln.Min.Y < b.Min.Y+b.Dy()/2 {
 					body = append(body, ln)
 				}
 			}
 			uncovered = body
 		}
 		for _, grp := range groupLines(uncovered) {
-			r := unionRect(grp)
-			items = append(items, &workItem{
-				box:   BoundingBox{Rect: r, NormCoords: normalize(r.Sub(b.Min), b.Dx(), b.Dy()), Type: TypeText, Confidence: 0.5},
-				rects: grp, recovered: true,
-			})
+			items = append(items, recovered(TypeText, grp))
 		}
 	case len(items) == 0:
 		// Nothing recognised as a block: read the page as one text block.

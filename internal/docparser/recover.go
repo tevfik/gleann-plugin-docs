@@ -2,6 +2,7 @@ package docparser
 
 import (
 	"image"
+	"slices"
 	"sort"
 )
 
@@ -111,6 +112,20 @@ func groupLines(lines []image.Rectangle) [][]image.Rectangle {
 func isFurniture(r, page image.Rectangle) bool {
 	band := int(furnitureBand * min(float64(page.Dy()), 1.5*float64(page.Dx())))
 	return r.Max.Y <= page.Min.Y+band || r.Min.Y >= page.Max.Y-band
+}
+
+// headingHeight is how high a line at the top of a page must be to be its title and
+// not a running header: "INVOICE" in large letters is the first line of many.
+func headingHeight(lines []image.Rectangle) int {
+	if len(lines) == 0 {
+		return 0
+	}
+	heights := make([]int, len(lines))
+	for i, l := range lines {
+		heights[i] = l.Dy()
+	}
+	slices.Sort(heights)
+	return heights[len(heights)/2] * 7 / 5
 }
 
 func unionRect(rects []image.Rectangle) image.Rectangle {
