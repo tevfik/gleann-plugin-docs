@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [1.10.4] — 2026-12-28
+
 ### Fixed
 - **Scanned bills and forms are read whole.** The page parser took the boxes and the table of a bill for a picture and did not read them, so only the small print was left. A picture full of lines of text is now read, with its tables as tables, and a title in large letters at the top of a page is no longer taken for a running header. On three scanned bills of our own the share of words read rose from 34–40% to 95–98%; other page layouts read as before.
 
