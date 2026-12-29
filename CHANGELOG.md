@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [1.10.6] — 2026-12-29
+
 ### Fixed
 - **Scanned Turkish text keeps its ı, İ and ş.** The default OCR read "yaratıcı" as "yaratici", "GENELLİKLE" as "GENELLIKLE" and "düşük" as "düük", so more than every fifth word of a scanned Turkish page was wrong. The plugin now puts back a "ş" or "ı" that lost narrowly to a blank, and on Turkish pages looks at how close the other letter came and at vowel harmony. On 12 made-up scans in six typefaces that were not used for tuning, the words read exactly right rose from 79% to 97% (clean) and from 76% to 94% (blurred and noisy). Pages in English, German, French, Spanish, Portuguese, Polish and Czech read as before; in Romanian a lost "ş" comes back too, but a lost "ț" may now read as "ş" (as many words right as before). Documents that are indexed already get it when they are converted again.
 
