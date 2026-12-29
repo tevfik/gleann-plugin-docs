@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [1.10.7] — 2026-12-29
+
 ### Changed
 - **PDFs with a text layer are converted about twice as fast with Indra.** To find the tables of a page, Indra recognised every line of it, although the text is in the PDF. It now takes the lines from the text layer and recognises only what is drawn, such as the labels of a chart. On 11 articles with 185 pages the conversion took 28 s instead of 58 s. 35 of the 39 tables found before are the same; at least two of the other four were reference lists.
 
