@@ -671,12 +671,6 @@ func nonSpaceChars(s string) int {
 	return n
 }
 
-// renderPDFPages rasterizes pages first..last (1-based, 0 = all) and returns the
-// PNG paths in page order plus a cleanup func.
-func renderPDFPages(ctx context.Context, pdfPath string, first, last int) ([]string, func(), error) {
-	return renderPDFPagesDPI(ctx, pdfPath, first, last, 150)
-}
-
 // renderError classifies a failed pdftoppm run. A cancelled request keeps its
 // context error and a missing binary is a missing backend. Otherwise stderr
 // comes before the exit code, which poppler does not keep to its manual: a
@@ -717,7 +711,8 @@ func writeFailure(lowerStderr string) bool {
 	return false
 }
 
-// renderPDFPagesDPI is renderPDFPages at an explicit resolution.
+// renderPDFPagesDPI rasterizes pages first..last (1-based, 0 = all) at dpi and
+// returns the PNG paths in page order plus a cleanup func.
 func renderPDFPagesDPI(ctx context.Context, pdfPath string, first, last, dpi int) ([]string, func(), error) {
 	tmpDir, err := os.MkdirTemp(TempDir(), "gleann_docling_pdf_*")
 	if err != nil {

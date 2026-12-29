@@ -42,11 +42,6 @@ type LayoutDetector struct {
 	MinScore float32
 }
 
-// NewLayoutDetector loads the layout model from dir ("" = ModelDir()).
-func NewLayoutDetector(dir string, intraThreads int) (*LayoutDetector, error) {
-	return newLayoutDetector(dir, intraThreads, nil)
-}
-
 // newLayoutDetector builds a detector that runs on the remote server when
 // remote has the layout stage, and on a local session otherwise.
 func newLayoutDetector(dir string, intraThreads int, remote *Remote) (*LayoutDetector, error) {

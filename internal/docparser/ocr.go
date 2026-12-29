@@ -87,15 +87,6 @@ type OCR struct {
 	opts OCROptions
 }
 
-// NewOCR loads the detector and recogniser of profile from dir ("" = ModelDir()).
-func NewOCR(dir string, profile OCRProfile, intraThreads int, opts ...OCROptions) (*OCR, error) {
-	var o OCROptions
-	if len(opts) > 0 {
-		o = opts[0]
-	}
-	return newOCR(dir, profile, intraThreads, o, nil)
-}
-
 // newOCR builds the OCR stages; each runs on the remote server when remote has
 // it and on a local session otherwise. A remote stage needs no ONNX Runtime and
 // no model file; a remote recogniser still needs the local character list.
