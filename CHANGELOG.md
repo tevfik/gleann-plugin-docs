@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+### Changed
+- **PDFs with a text layer are converted about twice as fast with Indra.** To find the tables of a page, Indra recognised every line of it, although the text is in the PDF. It now takes the lines from the text layer and recognises only what is drawn, such as the labels of a chart. On 11 articles with 185 pages the conversion took 28 s instead of 58 s. 35 of the 39 tables found before are the same; at least two of the other four were reference lists.
+
+### Fixed
+- **Two tables on a page are no longer taken for one** when only the caption of the second stands between them. Their words form no common grid, so both were left as loose words.
+- **"classiÞcation" is "classification" again.** Articles typeset on old Macs have fonts that do not name their characters, and every PDF reader takes the ligatures "fi" and "fl" for "Þ" and "ß", quotation marks for "Ò" and "Ó", and dashes for "Ð" and "Ñ". The words could not be found. When a document shows this pattern, the plugin puts the right characters back; Icelandic and formulas are left alone. 8 of 49 articles tried were affected.
+
 ## [1.10.6] — 2026-12-29
 
 ### Fixed

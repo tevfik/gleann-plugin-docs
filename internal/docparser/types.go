@@ -33,6 +33,12 @@ type BoundingBox struct {
 	Confidence float32
 }
 
+// LayerWord is a word of a PDF page's text layer, in pixels of the page image.
+type LayerWord struct {
+	Text           string
+	X0, Y0, X1, Y1 float64
+}
+
 // ParsedBlock is a block together with its Markdown.
 type ParsedBlock struct {
 	BBox     BoundingBox

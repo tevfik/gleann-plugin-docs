@@ -34,7 +34,7 @@ func (p *Parser) upright(ctx context.Context, g *Gray, pg *page) (*page, error) 
 		atLeast *= 2 // a caption stays, however long the axis title next to it is
 	}
 	for _, turn := range turns {
-		turned, err := p.readGray(ctx, g.turn(turn), time.Now())
+		turned, err := p.readGray(ctx, g.turn(turn), nil, time.Now())
 		if err != nil {
 			return nil, err
 		}

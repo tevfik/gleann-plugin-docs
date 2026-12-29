@@ -851,6 +851,13 @@ func (e *EIFDoclingEngine) convertPDF(ctx context.Context, pdfPath string) (stri
 		return e.convertPDFAllVLM(ctx, pdfPath)
 	}
 
+	mac := misreadMac(pages)
+	if mac {
+		for i := range pages {
+			pages[i] = macRoman.Replace(pages[i])
+		}
+	}
+
 	// Which pages are scans: by what covers the page, not by a character count.
 	scanned := pdfScannedPages(ctx, pdfPath, pages)
 	// A page with thin text and a picture that nothing can read keeps its text.
@@ -902,7 +909,7 @@ func (e *EIFDoclingEngine) convertPDF(ctx context.Context, pdfPath string) (stri
 		if !needsOCR(i) {
 			text := strings.TrimSpace(t)
 			if layoutPage(i) {
-				text = e.readDigitalPage(ctx, pdfPath, i+1, text)
+				text = e.readDigitalPage(ctx, pdfPath, i+1, text, mac)
 			}
 			page := promoteNumberedHeadings(text)
 			if err := chargeText(ob, page); err != nil {
@@ -1096,7 +1103,8 @@ func looksTabular(text string) bool {
 // layout model also looks for tables; each one is rebuilt as a Markdown table
 // from the positions of its text-layer words (no OCR, so no recognition
 // errors) and spliced into the page at its place. Any failure keeps the plain text.
-func (e *EIFDoclingEngine) readDigitalPage(ctx context.Context, pdfPath string, page int, text string) string {
+// mac: the words need fixMac, as text got already.
+func (e *EIFDoclingEngine) readDigitalPage(ctx context.Context, pdfPath string, page int, text string, mac bool) string {
 	if e.hybrid == nil || e.tesseractReader() != nil { // Tesseract finds no tables: skip the render
 		return text
 	}
@@ -1110,11 +1118,20 @@ func (e *EIFDoclingEngine) readDigitalPage(ctx context.Context, pdfPath string, 
 		return text
 	}
 	bp, bpErr := pdfPageBBox(ctx, pdfPath, page)
+	if mac {
+		bp.fixMac()
+	}
 	scale := 0.0
 	if bpErr == nil && bp.Width > 0 {
 		scale = bboxScale(bp, img.Bounds())
 	}
 	md := text
+	if lr, ok := e.hybrid.(layerReader); ok && scale > 0 {
+		if err := lr.ReadWithLayer(ctx, img, layerWords(bp, scale)); err != nil {
+			e.noteTableFailure(err)
+			return text
+		}
+	}
 	if tables, err := e.hybrid.TableBoxes(ctx, img); err != nil {
 		e.noteTableFailure(err)
 		return text // the layout is unusable for this page: no picture text either

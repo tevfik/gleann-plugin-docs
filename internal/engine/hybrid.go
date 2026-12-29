@@ -38,6 +38,12 @@ type regionReader interface {
 	ReadRegion(ctx context.Context, img image.Image, rect image.Rectangle) (string, error)
 }
 
+// layerReader is a page parser that would read every line of a digital page to find its tables: given the words of
+// the text layer it reads only the lines that are not in it. indra.Parser has it; PP-OCR finds tables without text.
+type layerReader interface {
+	ReadWithLayer(ctx context.Context, img image.Image, words []docparser.LayerWord) error
+}
+
 // The ONNX hybrid page parser (layout model + PP-OCR) does two jobs:
 //   - on digital PDF pages it finds tables (the text layer alone flattens them),
 //     and the page is then rebuilt from the layout blocks;

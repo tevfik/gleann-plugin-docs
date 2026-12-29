@@ -37,7 +37,7 @@ func buildTestPDF(t *testing.T, pages ...testPDFPage) string {
 	add := func(s string) int { objs = append(objs, s); return len(objs) }
 	add("<< /Type /Catalog /Pages 2 0 R >>")
 	add("") // pages, filled below
-	font := add("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>")
+	font := add("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>")
 	img := add("<< /Type /XObject /Subtype /Image /Width 8 /Height 8 /ColorSpace /DeviceGray /BitsPerComponent 8 " +
 		"/Filter /ASCIIHexDecode /Length 129 >>\nstream\n" + strings.Repeat("c0", 64) + ">\nendstream")
 	mask := add("<< /Type /XObject /Subtype /Image /Width 8 /Height 8 /ImageMask true /BitsPerComponent 1 " +

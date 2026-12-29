@@ -202,7 +202,7 @@ func TestTesseractHasNoTableDetector(t *testing.T) {
 	bin, _ := fakeTesseract(t)
 	eng := useTesseract(t, bin)
 	// A digital page keeps its exact text: no page render, no OCR run.
-	if got := eng.readDigitalPage(t.Context(), "/nonexistent.pdf", 1, "text layer"); got != "text layer" {
+	if got := eng.readDigitalPage(t.Context(), "/nonexistent.pdf", 1, "text layer", false); got != "text layer" {
 		t.Errorf("got %q", got)
 	}
 }

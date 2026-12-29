@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"image"
 	"math"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -58,6 +59,19 @@ func bboxScale(pg bboxPage, img image.Rectangle) float64 {
 	return w / pg.Width
 }
 
+// layerWords returns the words of the page in pixels of an image with the given scale.
+func layerWords(pg bboxPage, scale float64) []docparser.LayerWord {
+	var out []docparser.LayerWord
+	for _, b := range pg.Blocks {
+		for _, l := range b.Lines {
+			for _, w := range l.Words {
+				out = append(out, docparser.LayerWord{Text: w.Text, X0: w.XMin * scale, Y0: w.YMin * scale, X1: w.XMax * scale, Y1: w.YMax * scale})
+			}
+		}
+	}
+	return out
+}
+
 func parseBBox(data []byte) (bboxPage, error) {
 	var doc struct {
 		Pages []bboxPage `xml:"body>doc>page"`
@@ -84,15 +98,49 @@ func (l bboxLine) text() string {
 
 // center of the line in image pixels.
 func (l bboxLine) center(scale float64) image.Point {
+	r := l.rect(scale)
+	return image.Pt((r.Min.X+r.Max.X)/2, (r.Min.Y+r.Max.Y)/2)
+}
+
+// rect is the box around the words of the line, in pixels.
+func (l bboxLine) rect(scale float64) image.Rectangle {
 	if len(l.Words) == 0 {
-		return image.Point{}
+		return image.Rectangle{}
 	}
 	x0, y0, x1, y1 := l.Words[0].XMin, l.Words[0].YMin, l.Words[0].XMax, l.Words[0].YMax
 	for _, w := range l.Words[1:] {
 		x0, y0 = math.Min(x0, w.XMin), math.Min(y0, w.YMin)
 		x1, y1 = math.Max(x1, w.XMax), math.Max(y1, w.YMax)
 	}
-	return image.Pt(int((x0+x1)/2*scale), int((y0+y1)/2*scale))
+	return image.Rect(int(x0*scale), int(y0*scale), int(x1*scale), int(y1*scale))
+}
+
+// tableCaption is a line that begins the caption of a numbered table.
+var tableCaption = regexp.MustCompile(`^(?i:table|tablo|tab\.|çizelge|tabelle|tableau|tabla|tabela|tabella)\s*(?:\d+|[IVXL]+)(?:[.:]|\s|$)`)
+
+// cutAtCaptions cuts a table region in which a caption stands between rows: the layout model took two tables for one,
+// and their words form no common grid. The caption itself stays text.
+func cutAtCaptions(pg bboxPage, scale float64, tables []image.Rectangle) []image.Rectangle {
+	var out []image.Rectangle
+	for _, r := range tables {
+		var caps []image.Rectangle
+		for _, b := range pg.Blocks {
+			for _, l := range b.Lines {
+				if l.center(scale).In(r) && tableCaption.MatchString(l.text()) {
+					caps = append(caps, l.rect(scale))
+				}
+			}
+		}
+		sort.Slice(caps, func(i, j int) bool { return caps[i].Min.Y < caps[j].Min.Y })
+		for _, c := range caps {
+			if c.Min.Y > r.Min.Y+c.Dy() && c.Max.Y < r.Max.Y-c.Dy() { // rows above and below it
+				out = append(out, image.Rect(r.Min.X, r.Min.Y, r.Max.X, c.Min.Y))
+				r.Min.Y = c.Max.Y
+			}
+		}
+		out = append(out, r)
+	}
+	return out
 }
 
 // spliceTables returns the page text with every table region replaced by a
@@ -101,6 +149,7 @@ func (l bboxLine) center(scale float64) image.Point {
 // by a blank line, as pdftotext does. A region whose words do not form a grid is
 // left as ordinary text; ok is false when no table was rebuilt.
 func spliceTables(pg bboxPage, scale float64, tables []image.Rectangle) (md string, ok bool) {
+	tables = cutAtCaptions(pg, scale, tables)
 	// Words per table, by the centre of the line they belong to.
 	inTable := func(l bboxLine) int {
 		c := l.center(scale)

@@ -141,17 +141,19 @@ type page struct {
 
 func (p *Parser) read(ctx context.Context, img image.Image) (*page, error) {
 	t0 := time.Now()
-	return p.readGray(ctx, FromImage(img), t0)
+	return p.readGray(ctx, FromImage(img), nil, t0)
 }
 
-// readGray reads the page g; t0 is when the work on it began (for the timings).
-func (p *Parser) readGray(ctx context.Context, g *Gray, t0 time.Time) (*page, error) {
+// readGray reads the page g; words is its text layer, if it has one (see ReadWithLayer), and t0 is when the work on
+// it began (for the timings).
+func (p *Parser) readGray(ctx context.Context, g *Gray, words []docparser.LayerWord, t0 time.Time) (*page, error) {
 	p.m.ctx = ctx // the caller holds p.mu: one page at a time
 	defer p.scheduleUnload()
 	skew := 0.0
 	if !p.NoDeskew {
 		if a := EstimateSkew(g); math.Abs(a) >= deskewMin {
 			g, skew = RotatePage(g, a), a
+			words = nil // they lie on the page as given
 		}
 	}
 	t1 := time.Now()
@@ -170,7 +172,7 @@ func (p *Parser) readGray(ctx context.Context, g *Gray, t0 time.Time) (*page, er
 	if len(boxes) == 0 {
 		return &page{layout: &Layout{}, skew: skew, w: g.W, h: g.H}, nil
 	}
-	rec, err := p.m.Recognize(g, boxes)
+	rec, err := p.m.recognizeRest(g, boxes, words)
 	if err != nil {
 		return nil, err
 	}
@@ -215,7 +217,7 @@ func (p *Parser) ParsePage(ctx context.Context, img image.Image) (string, error)
 	}
 	t0 := time.Now()
 	g := FromImage(img)
-	pg, err := p.readGray(ctx, g, t0)
+	pg, err := p.readGray(ctx, g, nil, t0)
 	if err != nil {
 		return "", err
 	}

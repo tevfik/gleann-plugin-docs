@@ -2,6 +2,7 @@ package engine
 
 import (
 	"image"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -76,5 +77,31 @@ func TestParseBBox(t *testing.T) {
 	}
 	if _, err := parseBBox([]byte("<html><body><doc></doc></body></html>")); err == nil {
 		t.Error("a document without pages must be an error")
+	}
+}
+
+// Two tables that the layout model took for one are cut at the caption between them; a caption at the edge or a
+// sentence that only names a table cuts nothing.
+func TestCutAtCaptions(t *testing.T) {
+	line := func(y float64, text string) bboxLine {
+		return bboxLine{Words: []bboxWord{{XMin: 10, XMax: 90, YMin: y, YMax: y + 8, Text: text}}}
+	}
+	page := func(at float64, text string) bboxPage {
+		return bboxPage{Width: 100, Height: 200, Blocks: []bboxBlock{{Lines: []bboxLine{line(10, "a 1"), line(50, "b 2"), line(at, text), line(130, "c 3"), line(170, "d 4")}}}}
+	}
+	all := image.Rect(0, 0, 200, 400)
+	for _, tc := range []struct {
+		pg   bboxPage
+		want []image.Rectangle
+	}{
+		{page(90, "Tablo IV. Sonuçlar"), []image.Rectangle{image.Rect(0, 0, 200, 180), image.Rect(0, 196, 200, 400)}},
+		{page(90, "Table 2"), []image.Rectangle{image.Rect(0, 0, 200, 180), image.Rect(0, 196, 200, 400)}},
+		{page(90, "Tablolar 2 ve 3"), []image.Rectangle{all}},
+		{page(2, "Table 2: above"), []image.Rectangle{all}},
+		{page(190, "Table 2: below"), []image.Rectangle{all}},
+	} {
+		if got := cutAtCaptions(tc.pg, 2, []image.Rectangle{all}); !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("%q: %v, want %v", tc.pg.Blocks[0].Lines[2].text(), got, tc.want)
+		}
 	}
 }
