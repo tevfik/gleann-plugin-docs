@@ -51,7 +51,7 @@ func (c *Config) LocalFallback() *LocalFallback {
 		if len(remote) == 0 {
 			return nil
 		}
-		f = &LocalFallback{Name: "Indra OCR (local fallback)", Dir: indra.ModelDir(), Specs: indra.FallbackSpecs(remote), Indra: true}
+		f = &LocalFallback{Name: "Indra OCR (local fallback)", Dir: c.IndraModelDir(), Specs: indra.FallbackSpecs(remote), Indra: true}
 	default:
 		remote := c.RemoteStages()
 		if len(remote) == 0 {
@@ -61,8 +61,11 @@ func (c *Config) LocalFallback() *LocalFallback {
 		if err != nil {
 			return nil
 		}
-		f = &LocalFallback{Name: "Layout + PP-OCR (local fallback)", Dir: docparser.ModelDir(), Specs: docparser.FallbackSpecs(p, remote)}
+		f = &LocalFallback{Name: "Layout + PP-OCR (local fallback)", Dir: c.ParserModelDir(), Specs: docparser.FallbackSpecs(p, remote)}
 	}
-	f.Missing = docparser.FallbackMissing(f.Dir, f.Specs, true)
+	f.Missing = docparser.FallbackMissing(f.Dir, f.Specs, false)
+	if _, err := c.FindORTLibrary(); err != nil {
+		f.Missing = append(f.Missing, "onnxruntime")
+	}
 	return f
 }

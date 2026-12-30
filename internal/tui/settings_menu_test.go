@@ -82,6 +82,11 @@ func TestSettingsMenuNeverEchoesTheKeyAndSaysWhenItIsDropped(t *testing.T) {
 		t.Errorf("the saved key is shown:\n%s", v)
 	}
 
+	// Enter on the empty box keeps the key; del on the row removes it.
+	if m = settingsKeys(m, enter, enter); config.Load().InferToken != key || m.editing || !strings.Contains(m.notice, "Kept") {
+		t.Errorf("enter, enter: key %q, notice %q", config.Load().InferToken, m.notice)
+	}
+
 	// Moving the address through the TUI removes the key and says so.
 	for i, k := range m.rows() {
 		if k == "infer_url" {

@@ -5,6 +5,7 @@
 package config
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -16,6 +17,7 @@ import (
 
 	"github.com/tevfik/gleann-plugin-docs/internal/datadir"
 	"github.com/tevfik/gleann-plugin-docs/internal/docparser"
+	"github.com/tevfik/gleann-plugin-docs/internal/indra"
 	"github.com/tevfik/gleann-plugin-docs/internal/oip"
 	"github.com/tevfik/gleann-plugin-docs/internal/tesseract"
 )
@@ -221,7 +223,9 @@ func Check() error {
 	if err := c.Validate(); err != nil {
 		return fmt.Errorf("none of the settings in the file are used: %w", err)
 	}
-	if !c.Completed && *c != (Config{}) {
+	rest := *c
+	rest.IndraLicenseAccepted = false // may be all there is: accepted in Setup, which was then left
+	if !c.Completed && rest != (Config{}) {
 		return errors.New(`none of the settings in the file are used: "completed" is not true`)
 	}
 	return nil
@@ -470,28 +474,45 @@ func (c *Config) Env() map[string]string {
 	return env
 }
 
+// lookup reads a variable as the engine will see it: the environment first,
+// then what this config stands for.
+func (c *Config) lookup(name string) string {
+	if v, ok := os.LookupEnv(name); ok {
+		return v
+	}
+	return c.Env()[name]
+}
+
 // RemoteStages names the stages that run on a remote inference server under
 // the effective settings (the environment first, then this config), for the
 // setup screens: with all three remote, no ONNX Runtime and no .onnx model is needed.
-func (c *Config) RemoteStages() []string {
-	env := c.Env()
-	return docparser.RemoteStagesFromEnv(func(name string) string {
-		if v, ok := os.LookupEnv(name); ok {
-			return v
-		}
-		return env[name]
-	})
-}
+func (c *Config) RemoteStages() []string { return docparser.RemoteStagesFromEnv(c.lookup) }
 
 // RemoteIndraStages names the Indra stages that run on a remote inference server under the effective settings.
-func (c *Config) RemoteIndraStages() []string {
-	env := c.Env()
-	return docparser.IndraStagesFromEnv(func(name string) string {
-		if v, ok := os.LookupEnv(name); ok {
-			return v
+func (c *Config) RemoteIndraStages() []string { return docparser.IndraStagesFromEnv(c.lookup) }
+
+// ParserModelDir, VLMModelDir and IndraModelDir are where the engine looks for
+// the models under the effective settings, also in a process that did not Apply
+// them (the setup screen).
+func (c *Config) ParserModelDir() string {
+	return cmp.Or(c.lookup(docparser.ModelDirEnv), docparser.ModelDir())
+}
+func (c *Config) VLMModelDir() string {
+	return cmp.Or(c.lookup(docparser.VLMModelDirEnv), docparser.VLMModelDir())
+}
+func (c *Config) IndraModelDir() string {
+	return cmp.Or(c.lookup(indra.ModelDirEnv), indra.ModelDir())
+}
+
+// FindORTLibrary is docparser.FindORTLibrary under the effective settings.
+func (c *Config) FindORTLibrary() (string, error) {
+	if p := c.lookup(docparser.LibEnv); p != "" {
+		if _, err := os.Stat(p); err != nil {
+			return "", fmt.Errorf("%s is not there (ort_lib or %s)", p, docparser.LibEnv)
 		}
-		return env[name]
-	})
+		return p, nil
+	}
+	return docparser.FindORTLibrary()
 }
 
 // Apply exports Env for every variable that is not set yet and returns the

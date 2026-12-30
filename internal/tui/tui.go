@@ -64,6 +64,7 @@ type doneMsg struct {
 // Model is the bubbletea model of the setup screen.
 type Model struct {
 	cfg      *config.Config
+	start    config.Config // cfg as it was opened: a save writes the differences
 	hooks    Hooks
 	cursor   item
 	mode     mode
@@ -90,7 +91,7 @@ func New(cfg *config.Config, h Hooks) Model {
 		h.Save = config.Save
 	}
 	fillDefaults(cfg)
-	return Model{cfg: cfg, hooks: h}
+	return Model{cfg: cfg, start: *cfg, hooks: h}
 }
 
 // Config returns the settings as edited so far.
@@ -121,9 +122,16 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 }
 
 func (m Model) updateLicense(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
-	if msg.String() == "y" {
+	if msg.String() == "y" || msg.String() == "Y" {
 		m.cfg.IndraLicenseAccepted = true
 		m.mode = modeMenu
+		// Kept even when the screen is left without saving: the files stay.
+		now := config.Load()
+		now.IndraLicenseAccepted = true
+		if err := m.hooks.Save(now); err != nil {
+			m.status = "save failed: " + err.Error()
+			return m, nil
+		}
 		return m.startDownload()
 	}
 	m.mode = modeMenu
@@ -223,10 +231,33 @@ func fillDefaults(cfg *config.Config) {
 	}
 }
 
+// merged is the config on disk with the rows changed on this screen, so that
+// a setting changed meanwhile (web form, `config set`) is kept.
+func (m Model) merged() *config.Config {
+	now := config.Load()
+	if m.cfg.Engine != m.start.Engine {
+		now.Engine = m.cfg.Engine
+	}
+	if m.cfg.Profile != m.start.Profile {
+		now.Profile = m.cfg.Profile
+	}
+	if m.cfg.VLM != m.start.VLM {
+		now.VLM = m.cfg.VLM
+	}
+	if m.cfg.Deep != m.start.Deep {
+		now.Deep = m.cfg.Deep
+	}
+	now.Deep = now.Deep && now.VLM // deep tables need the VLM
+	if m.cfg.DPI != m.start.DPI {
+		now.DPI = m.cfg.DPI
+	}
+	now.IndraLicenseAccepted = now.IndraLicenseAccepted || m.cfg.IndraLicenseAccepted
+	now.Completed = true
+	return now
+}
+
 func (m Model) save() (tea.Model, tea.Cmd) {
-	m.cfg.Completed = true
-	if err := m.hooks.Save(m.cfg); err != nil {
-		m.cfg.Completed = false
+	if err := m.hooks.Save(m.merged()); err != nil {
 		m.status = "save failed: " + err.Error()
 		return m, nil
 	}
@@ -246,7 +277,7 @@ func (m Model) sets() []modelSet {
 	var sets []modelSet
 	switch m.cfg.Engine {
 	case config.EngineIndra:
-		sets = append(sets, modelSet{"Indra OCR", indra.ModelDir(), indra.ModelsFor(m.cfg.RemoteIndraStages())})
+		sets = append(sets, modelSet{"Indra OCR", m.cfg.IndraModelDir(), indra.ModelsFor(m.cfg.RemoteIndraStages())})
 	case config.EngineOff, config.EngineTesseract: // no models to download
 	default:
 		if p, err := docparser.ProfileByName(m.cfg.Profile); err == nil {
@@ -254,11 +285,11 @@ func (m Model) sets() []modelSet {
 			if len(m.cfg.RemoteStages()) > 0 {
 				name += ", local stages"
 			}
-			sets = append(sets, modelSet{name, docparser.ModelDir(), docparser.StageModelsFor(p, m.cfg.RemoteStages())})
+			sets = append(sets, modelSet{name, m.cfg.ParserModelDir(), docparser.StageModelsFor(p, m.cfg.RemoteStages())})
 		}
 	}
 	if m.cfg.VLM {
-		sets = append(sets, modelSet{"Granite-Docling VLM", docparser.VLMModelDir(), docparser.VLMModels()})
+		sets = append(sets, modelSet{"Granite-Docling VLM", m.cfg.VLMModelDir(), docparser.VLMModels()})
 	}
 	return sets
 }
@@ -284,7 +315,7 @@ func (m Model) needsORT() bool {
 
 func (m Model) download() (tea.Model, tea.Cmd) {
 	if m.cfg.Engine == config.EngineIndra && !m.cfg.IndraLicenseAccepted {
-		if n, _ := (modelSet{dir: indra.ModelDir(), specs: indra.Models()}).missing(); n > 0 {
+		if n, _ := (modelSet{dir: m.cfg.IndraModelDir(), specs: indra.Models()}).missing(); n > 0 {
 			m.mode = modeLicense
 			return m, nil
 		}
@@ -299,7 +330,7 @@ func (m Model) startDownload() (tea.Model, tea.Cmd) {
 			todo = append(todo, s)
 		}
 	}
-	_, ortErr := docparser.FindORTLibrary()
+	_, ortErr := m.cfg.FindORTLibrary()
 	needORT := ortErr != nil && docparser.ORTDownloadSupported() && m.needsORT()
 	if len(todo) == 0 && !needORT {
 		m.status = "everything is installed"
@@ -461,14 +492,14 @@ func (m Model) View() string {
 
 	if !m.needsORT() && m.cfg.LocalFallback() != nil {
 		// Only an outage of the server runs a model here: the runtime matters for the local fallback alone.
-		if _, err := docparser.FindORTLibrary(); err != nil {
+		if _, err := m.cfg.FindORTLibrary(); err != nil {
 			b.WriteString("  " + WarnBadge.Render("⚠ missing ") + "libonnxruntime" + DescStyle.Render(" (every stage runs on the inference server; needed only for the local fallback)") + "\n")
 		} else {
 			b.WriteString("  " + SuccessBadge.Render("✓ ok      ") + "libonnxruntime" + DescStyle.Render(" (every stage runs on the inference server; used only by the local fallback)") + "\n")
 		}
 	} else if !m.needsORT() {
 		b.WriteString("  " + SuccessBadge.Render("✓ ok      ") + "libonnxruntime not needed" + DescStyle.Render(" (every stage runs on the inference server)") + "\n")
-	} else if _, err := docparser.FindORTLibrary(); err != nil {
+	} else if _, err := m.cfg.FindORTLibrary(); err != nil {
 		b.WriteString("  " + WarnBadge.Render("⚠ missing ") + "libonnxruntime" + DescStyle.Render(" (press enter on Download models or set GLEANN_ORT_LIB)") + "\n")
 	} else {
 		b.WriteString("  " + SuccessBadge.Render("✓ ok      ") + "libonnxruntime runtime active\n")
@@ -596,13 +627,8 @@ func runSetupWizard(port int) error {
 	}
 	m := New(cfg, h)
 	p := tea.NewProgram(m, tea.WithAltScreen())
-	result, err := p.Run()
-	if err != nil {
+	if _, err := p.Run(); err != nil {
 		return fmt.Errorf("setup: %w", err)
-	}
-	sm := result.(Model)
-	if sm.Saved() {
-		_ = config.Save(sm.Config())
 	}
 	return nil
 }

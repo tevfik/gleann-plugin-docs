@@ -12,6 +12,7 @@ import (
 
 	"github.com/tevfik/gleann-plugin-docs/internal/config"
 	"github.com/tevfik/gleann-plugin-docs/internal/docparser"
+	"github.com/tevfik/gleann-plugin-docs/internal/indra"
 )
 
 func key(s string) tea.KeyMsg {
@@ -43,6 +44,7 @@ func newHarness(t *testing.T) *harness {
 	t.Setenv("GLEANN_INDRA_MODELS", t.TempDir())
 	t.Setenv("GLEANN_DOCPARSER_MODELS", t.TempDir())
 	t.Setenv("GLEANN_DOCLING_MODELS", t.TempDir())
+	t.Setenv(config.ConfigEnv, filepath.Join(t.TempDir(), "docs.json"))
 	h := &harness{}
 	h.m = New(&config.Config{}, Hooks{
 		Install: func() error { h.installed++; return nil },
@@ -288,5 +290,83 @@ func TestSetupShowsTheLocalFallback(t *testing.T) {
 	cfg.InferFallback = "error"
 	if v := New(cfg, Hooks{}).View(); strings.Contains(v, "local fallback") {
 		t.Errorf("a fallback line in error mode:\n%s", v)
+	}
+}
+
+// Setup writes what was changed on it, not the whole file it opened: a value
+// changed meanwhile in the web form or with `config set` stays.
+func TestSetupKeepsSettingsChangedMeanwhile(t *testing.T) {
+	h := newHarness(t)
+	opened := &config.Config{Completed: true, VLM: true, Deep: true, DPI: 150}
+	if err := config.Save(opened); err != nil {
+		t.Fatal(err)
+	}
+	m := New(config.Load(), Hooks{})
+	if err := config.Save(&config.Config{Completed: true, VLM: true, Deep: true, DPI: 300, Offline: true, Threads: 6}); err != nil {
+		t.Fatal(err)
+	}
+	h.m = m
+	h.press("right", "s") // engine auto -> paddle, save
+	c := config.Load()
+	if c.Engine != config.EnginePaddle || c.DPI != 300 || !c.Offline || c.Threads != 6 || !c.Deep {
+		t.Errorf("saved %+v", c)
+	}
+
+	// The VLM went off meanwhile: deep tables cannot stay on without it.
+	if err := config.Save(&config.Config{Completed: true}); err != nil {
+		t.Fatal(err)
+	}
+	h.m = New(&config.Config{Completed: true, VLM: true}, Hooks{})
+	h.press("down", "down", "down", "right", "s") // deep tables on
+	if c := config.Load(); c.Deep || c.VLM {
+		t.Errorf("saved %+v", c)
+	}
+}
+
+// The model directories of the settings file count, not only the variables.
+func TestSetupUsesTheModelDirectoriesOfTheSettings(t *testing.T) {
+	h := newHarness(t)
+	for _, name := range []string{docparser.ModelDirEnv, docparser.VLMModelDirEnv, indra.ModelDirEnv, docparser.LibEnv} {
+		t.Setenv(name, "")
+		os.Unsetenv(name)
+	}
+	lib := filepath.Join(t.TempDir(), "libonnxruntime.so")
+	if err := os.WriteFile(lib, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	h.m.cfg.VLM, h.m.cfg.IndraLicenseAccepted = true, true
+	h.m.cfg.ParserModels, h.m.cfg.VLMModels, h.m.cfg.IndraModels, h.m.cfg.ORTLib = "/data/ppocr", "/data/vlm", "/data/indra", lib
+	h.run(h.press("down", "down", "down", "down", "down", "enter"))
+	h.m.cfg.Engine = config.EngineIndra
+	h.run(h.press("enter"))
+	dirs := ""
+	for _, d := range h.downloads {
+		dirs += d[0] + " "
+	}
+	if dirs != "/data/ppocr /data/vlm /data/indra /data/vlm " || h.ortInstalls != 0 {
+		t.Errorf("downloads into %q, %d runtime installs", dirs, h.ortInstalls)
+	}
+
+	t.Setenv(docparser.ModelDirEnv, "/env/ppocr") // a variable wins, as in the engine
+	if d := h.m.cfg.ParserModelDir(); d != "/env/ppocr" {
+		t.Errorf("directory %q", d)
+	}
+}
+
+func TestLicenseAcceptanceStaysWithoutSave(t *testing.T) {
+	h := newHarness(t)
+	h.m.hooks.Save = config.Save
+	h.press("right", "right", "down", "down", "down", "down", "down", "enter")
+	h.run(h.press("Y")) // a capital letter counts too
+	if len(h.downloads) != 1 {
+		t.Fatalf("downloads = %v", h.downloads)
+	}
+	h.press("q")
+	c := config.Load()
+	if !c.IndraLicenseAccepted || c.Engine != "" || c.Completed {
+		t.Errorf("saved %+v, want the acceptance only", c)
+	}
+	if err := config.Check(); err != nil {
+		t.Errorf("an accepted license alone is reported: %v", err)
 	}
 }

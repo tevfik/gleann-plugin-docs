@@ -111,6 +111,13 @@ func (m SettingsModel) updateEditing(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.editing = false
 	case "enter":
 		v := m.input
+		if m.field(cur).Type == settings.Secret && v == "" && m.reg.Value(m.cfg, cur) != "" {
+			// Enter on an empty box must not wipe the stored key (del on the
+			// row clears it on purpose).
+			m.editing = false
+			m.notice = "Kept the stored value (press del on the row to clear it)."
+			return m, nil
+		}
 		m.change(cur, func(c *config.Config) error { return m.reg.Set(c, cur, v) })
 		if m.err == nil {
 			m.editing = false
