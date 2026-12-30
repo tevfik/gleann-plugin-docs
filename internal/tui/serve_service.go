@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+
+	"github.com/tevfik/gleann-plugin-docs/internal/datadir"
 )
 
 // serveService is the background plugin server, registered with the OS so it
@@ -111,25 +113,7 @@ func (s serveService) installSystemd(bin string, args []string) error {
 	if err := os.MkdirAll(filepath.Dir(s.unitPath()), 0o755); err != nil {
 		return fmt.Errorf("create systemd dir: %w", err)
 	}
-	execStart := quoteSystemd(bin)
-	for _, a := range args {
-		execStart += " " + quoteSystemd(a)
-	}
-	unit := fmt.Sprintf(`[Unit]
-Description=%s
-StartLimitIntervalSec=120
-StartLimitBurst=5
-
-[Service]
-Type=simple
-ExecStart=%s
-Restart=on-failure
-RestartSec=5
-
-[Install]
-WantedBy=default.target
-`, s.desc, execStart)
-	if err := os.WriteFile(s.unitPath(), []byte(unit), 0o644); err != nil {
+	if err := os.WriteFile(s.unitPath(), []byte(s.systemdUnit(bin, args)), 0o644); err != nil {
 		return fmt.Errorf("write service file: %w", err)
 	}
 	_ = exec.Command("systemctl", "--user", "daemon-reload").Run()
@@ -142,6 +126,47 @@ WantedBy=default.target
 		return fmt.Errorf("start service: %w: %s", err, strings.TrimSpace(string(out)))
 	}
 	return nil
+}
+
+// configDir is the data directory a service has to be told about: the absolute
+// GLEANN_CONFIG_DIR, or "" when that is not set. A service does not see the
+// variables of the shell that enabled it and would read another docs.json.
+func configDir() string {
+	if os.Getenv(datadir.Env) == "" {
+		return ""
+	}
+	dir := datadir.Dir()
+	if abs, err := filepath.Abs(dir); err == nil {
+		dir = abs
+	}
+	return dir
+}
+
+// systemdUnit is the text of the unit that runs bin with args.
+func (s serveService) systemdUnit(bin string, args []string) string {
+	execStart := quoteSystemd(bin)
+	for _, a := range args {
+		execStart += " " + quoteSystemd(a)
+	}
+	env := ""
+	if dir := configDir(); dir != "" {
+		// %% is a literal percent sign in a unit file.
+		env = "Environment=" + quoteSystemd(datadir.Env+"="+strings.ReplaceAll(dir, "%", "%%")) + "\n"
+	}
+	return fmt.Sprintf(`[Unit]
+Description=%s
+StartLimitIntervalSec=120
+StartLimitBurst=5
+
+[Service]
+Type=simple
+ExecStart=%s
+Restart=on-failure
+RestartSec=5
+%s
+[Install]
+WantedBy=default.target
+`, s.desc, execStart, env)
 }
 
 func (s serveService) removeSystemd() error {
@@ -169,11 +194,29 @@ func (s serveService) installLaunchd(bin string, args []string) error {
 	if err := os.MkdirAll(filepath.Dir(s.plistPath()), 0o755); err != nil {
 		return fmt.Errorf("create LaunchAgents dir: %w", err)
 	}
+	// Unload first so a reinstall picks up the new binary and arguments.
+	_ = exec.Command("launchctl", "unload", s.plistPath()).Run()
+	if err := os.WriteFile(s.plistPath(), []byte(s.launchdPlist(bin, args)), 0o644); err != nil {
+		return fmt.Errorf("write plist: %w", err)
+	}
+	if err := exec.Command("launchctl", "load", s.plistPath()).Run(); err != nil {
+		return fmt.Errorf("load plist: %w", err)
+	}
+	return nil
+}
+
+// launchdPlist is the text of the LaunchAgent that runs bin with args.
+func (s serveService) launchdPlist(bin string, args []string) string {
 	var progArgs string
 	for _, a := range append([]string{bin}, args...) {
 		progArgs += fmt.Sprintf("\t\t<string>%s</string>\n", xmlEscape(a))
 	}
-	plist := fmt.Sprintf(`<?xml version="1.0" encoding="UTF-8"?>
+	env := ""
+	if dir := configDir(); dir != "" {
+		env = fmt.Sprintf("\t<key>EnvironmentVariables</key>\n\t<dict>\n\t\t<key>%s</key>\n\t\t<string>%s</string>\n\t</dict>\n",
+			datadir.Env, xmlEscape(dir))
+	}
+	return fmt.Sprintf(`<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
@@ -182,7 +225,7 @@ func (s serveService) installLaunchd(bin string, args []string) error {
 	<key>ProgramArguments</key>
 	<array>
 %s	</array>
-	<key>RunAtLoad</key>
+%s	<key>RunAtLoad</key>
 	<true/>
 	<key>KeepAlive</key>
 	<dict>
@@ -194,16 +237,7 @@ func (s serveService) installLaunchd(bin string, args []string) error {
 	<key>StandardErrorPath</key>
 	<string>/tmp/%s.err</string>
 </dict>
-</plist>`, s.label, progArgs, s.unit, s.unit)
-	// Unload first so a reinstall picks up the new binary and arguments.
-	_ = exec.Command("launchctl", "unload", s.plistPath()).Run()
-	if err := os.WriteFile(s.plistPath(), []byte(plist), 0o644); err != nil {
-		return fmt.Errorf("write plist: %w", err)
-	}
-	if err := exec.Command("launchctl", "load", s.plistPath()).Run(); err != nil {
-		return fmt.Errorf("load plist: %w", err)
-	}
-	return nil
+</plist>`, s.label, progArgs, env, s.unit, s.unit)
 }
 
 func (s serveService) removeLaunchd() error {
