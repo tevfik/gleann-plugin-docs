@@ -92,3 +92,14 @@ func TestTesseractSettings(t *testing.T) {
 		}
 	}
 }
+
+// The menus print a heading whenever the group changes.
+func TestSettingsGroupsAreContiguous(t *testing.T) {
+	seen, last := map[string]bool{}, ""
+	for _, f := range Settings().Fields {
+		if f.Group != last && seen[f.Group] {
+			t.Errorf("%s: group %q comes a second time", f.Key, f.Group)
+		}
+		seen[f.Group], last = true, f.Group
+	}
+}

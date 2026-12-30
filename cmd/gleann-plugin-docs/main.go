@@ -223,7 +223,7 @@ func main() {
 		// leaves the text layer, the Office extractors and the ONNX parser.
 		eng, err := engine.NewEIFDoclingEngine(*cModelFlag, *cTokenizerFlag)
 		if err != nil {
-			log.Printf("[warning] VLM model failed to load (%v); converting without it. Download it from Setup -> Download Models.", err)
+			log.Printf("[warning] VLM model failed to load (%v); converting without it. Download it from Setup -> Download models.", err)
 		}
 		defer eng.Close()
 

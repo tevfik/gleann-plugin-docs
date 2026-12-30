@@ -54,6 +54,9 @@ func Settings() *settings.Registry[Config] {
 				Help:      "When Page parser is auto and licensed Indra weights are installed, try Indra OCR first (~0.4 s/page CPU, sharper Turkish diacritics and table structure) and fall back to Layout + PP-OCR otherwise.",
 				VisibleIf: &settings.Cond{Key: "engine", Equals: EngineAuto},
 				Bind:      func(c *Config) any { return &c.PreferIndra }},
+			{Key: "indra_license_accepted", Label: "Accept the Indra model license", Type: settings.Bool, Group: "Scanned pages",
+				Help: indra.License,
+				Bind: func(c *Config) any { return &c.IndraLicenseAccepted }},
 			{Key: "ocr_profile", Label: "PP-OCR profile", Type: settings.Select, Group: "Scanned pages", Default: "latin",
 				Help:    "Script of the documents: latin covers Turkish and other European languages.",
 				Options: settings.Opts("latin", "latin", "chinese", "chinese"),
@@ -79,6 +82,11 @@ func Settings() *settings.Registry[Config] {
 				Min:  settings.F(72), Max: settings.F(600),
 				Options: settings.Opts("150", "150", "200", "200", "300", "300"),
 				Bind:    func(c *Config) any { return &c.DPI }},
+			{Key: "scan_text_coverage", Label: "Scan text coverage (0 = default, 0.10)", Type: settings.Number, Group: "Scanned pages", Default: 0,
+				Help: "A PDF page under a page-sized picture is read as a scan when its text blocks cover less than this share " +
+					"of it (a number between 0 and 1; 0 = the default, 0.10). Raise it to read more pages, lower it to read fewer.",
+				Min: settings.F(0), Max: settings.F(0.99), Step: settings.F(0.01), Apply: settings.Restart,
+				Bind: func(c *Config) any { return &c.ScanTextCoverage }},
 			{Key: "vlm", Label: "Granite VLM", Type: settings.Bool, Group: "Vision model",
 				Help: "Read scanned pages with the Granite-Docling vision model (slower, better layout).",
 				Bind: func(c *Config) any { return &c.VLM },
@@ -106,20 +114,9 @@ func Settings() *settings.Registry[Config] {
 				Help:    "Threads the VLM uses (at least 4). 0 = half the cores; using all cores is slower on a busy machine.",
 				Default: 0, Min: settings.F(4), Max: settings.F(256), Step: settings.F(1), Apply: settings.Restart,
 				Bind: func(c *Config) any { return &c.Threads }},
-			{Key: "scan_text_coverage", Label: "Scan text coverage (0 = default, 0.10)", Type: settings.Number, Group: "Scanned pages", Default: 0,
-				Help: "A PDF page under a page-sized picture is read as a scan when its text blocks cover less than this share " +
-					"of it (a number between 0 and 1; 0 = the default, 0.10). Raise it to read more pages, lower it to read fewer.",
-				Min: settings.F(0), Max: settings.F(0.99), Step: settings.F(0.01), Apply: settings.Restart,
-				Bind: func(c *Config) any { return &c.ScanTextCoverage }},
 			{Key: "offline", Label: "Offline", Type: settings.Bool, Group: "Performance",
 				Help: "Never download missing models; pages that need them are skipped.",
 				Bind: func(c *Config) any { return &c.Offline }},
-			{Key: "indra_license_accepted", Label: "Accept the Indra model license", Type: settings.Bool, Group: "Scanned pages",
-				Help: "The Indra weights are under a modified OpenRAIL-M license: free for research, personal use and " +
-					"organisations under USD 20M in revenue and funding. Read it before accepting: " +
-					"https://huggingface.co/datalab-to/indra-ocr/blob/main/LICENSE",
-				VisibleIf: &settings.Cond{Key: "engine", Equals: EngineIndra},
-				Bind:      func(c *Config) any { return &c.IndraLicenseAccepted }},
 			inferURLField(), inferStagesField(), inferTokenField(),
 			{Key: "infer_token_file", Label: "Key file", Type: settings.Path, Group: "Remote inference",
 				Help: "File holding the key (a systemd credential or a mounted secret), instead of storing it in the settings file.",
@@ -238,7 +235,7 @@ func foundORT(*Config) string {
 	if p, err := docparser.FindORTLibrary(); err == nil {
 		return p
 	}
-	return "not found (Setup -> Download Models installs it)"
+	return "not found (Setup -> Download models installs it)"
 }
 
 // foundSoffice is the LibreOffice binary on PATH.
