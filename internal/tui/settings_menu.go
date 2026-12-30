@@ -22,6 +22,8 @@ type SettingsModel struct {
 	notice  string
 	err     error
 	done    bool
+
+	width, height int // of the terminal, 0 = not known yet
 }
 
 // NewSettingsModel loads the current settings.
@@ -48,6 +50,10 @@ func (m SettingsModel) Done() bool { return m.done }
 func (m SettingsModel) Init() tea.Cmd { return nil }
 
 func (m SettingsModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	if size, ok := msg.(tea.WindowSizeMsg); ok {
+		m.width, m.height = size.Width, size.Height
+		return m, nil
+	}
 	key, ok := msg.(tea.KeyMsg)
 	if !ok {
 		return m, nil
@@ -199,25 +205,25 @@ func (m *SettingsModel) change(key string, edit func(*config.Config) error) {
 }
 
 func (m SettingsModel) View() string {
-	var b strings.Builder
-	b.WriteString("\n" + TitleStyle.Render("  ⚙  Settings") + "\n")
-	b.WriteString(SubtitleStyle.Render("  Each change is saved at once • the same settings as the gleann web UI") + "\n\n")
+	scr := screen{width: m.width, height: m.height,
+		head: "\n" + TitleStyle.Render("  ⚙  Settings") + "\n" +
+			wrap(SubtitleStyle.PaddingLeft(2), "Each change is saved at once • the same settings as the gleann web UI", m.width) + "\n"}
 
 	rows, group := m.rows(), ""
 	for i, key := range rows {
 		if key == "" {
-			b.WriteString("\n")
 			if i == m.cursor {
-				b.WriteString(ActiveItemStyle.Render("▸ ← Back") + "\n")
+				scr.active = len(scr.rows)
+				scr.rows = append(scr.rows, "\n"+ActiveItemStyle.Render("▸ ← Back"))
 			} else {
-				b.WriteString(NormalItemStyle.Render("  ← Back") + "\n")
+				scr.rows = append(scr.rows, "\n"+NormalItemStyle.Render("← Back"))
 			}
 			continue
 		}
 		f := m.field(key)
 		if f.Group != group {
 			group = f.Group
-			b.WriteString(DescStyle.Render(strings.ToUpper(group)) + "\n")
+			scr.rows = append(scr.rows, DescStyle.Render(strings.ToUpper(group)))
 		}
 		val := m.reg.Display(m.cfg, key)
 		if steppable(f) && i == m.cursor {
@@ -228,33 +234,40 @@ func (m SettingsModel) View() string {
 		}
 		line := fmt.Sprintf("%-26s %s", f.Label, val)
 		if i != m.cursor {
-			b.WriteString(NormalItemStyle.Render("  "+line) + "\n")
+			scr.rows = append(scr.rows, NormalItemStyle.Render(clip(line, m.width-5)))
 			continue
 		}
+		var row string
 		if m.editing {
 			shown := m.input
 			if f.Type == settings.Secret {
 				shown = strings.Repeat("•", len([]rune(m.input))) // a key is never echoed
 			}
-			b.WriteString(ActiveItemStyle.Render(fmt.Sprintf("▸ %-26s ", f.Label)) +
-				lipgloss.NewStyle().Foreground(ColorAccent).Render(shown+"█") + "\n")
+			label := ActiveItemStyle.Render(fmt.Sprintf("▸ %-26s ", f.Label))
+			room := 0
+			if m.width > 0 {
+				room = max(m.width-lipgloss.Width(label)-2, 8)
+			}
+			row = label + lipgloss.NewStyle().Foreground(ColorAccent).Render(clipStart(shown, room)+"█")
 		} else {
-			b.WriteString(ActiveItemStyle.Render("▸ "+line) + "\n")
+			row = wrap(ActiveItemStyle, "▸ "+line, m.width)
 		}
 		if f.Help != "" {
-			b.WriteString(ActiveDescStyle.Render("  "+f.Help) + "\n")
+			row += "\n" + wrap(ActiveDescStyle.PaddingLeft(4), f.Help, m.width)
 		}
+		scr.active = len(scr.rows)
+		scr.rows = append(scr.rows, row)
 	}
 
-	b.WriteString("\n")
+	foot := "\n"
 	if m.notice != "" {
-		b.WriteString(lipgloss.NewStyle().Foreground(ColorSuccess).Render("  "+m.notice) + "\n")
+		foot += wrap(lipgloss.NewStyle().Foreground(ColorSuccess).PaddingLeft(2), m.notice, m.width) + "\n"
 	}
 	if m.err != nil {
-		b.WriteString(ErrorBadge.Render("  "+m.err.Error()) + "\n")
+		foot += wrap(ErrorBadge.PaddingLeft(2), m.err.Error(), m.width) + "\n"
 	}
-	b.WriteString(StatusBarStyle.Render(m.hint(rows[m.cursor])) + "\n")
-	return b.String()
+	scr.foot = foot + StatusBarStyle.MarginTop(0).Render(clip(m.hint(rows[m.cursor]), m.width))
+	return scr.render()
 }
 
 func (m SettingsModel) hint(key string) string {

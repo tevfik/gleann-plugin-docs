@@ -136,3 +136,10 @@ func TestSettingsMenuShowsAndEditsTheFallback(t *testing.T) {
 		t.Errorf("after → →: %q, want the default (stored as empty)", c.InferFallback)
 	}
 }
+
+func TestIndraLicenseIsOfferedInAutoMode(t *testing.T) {
+	m := settingsOn(t, &config.Config{Completed: true, PreferIndra: true}, "indra_license_accepted")
+	if v := m.View(); !strings.Contains(v, "USD 5M") {
+		t.Errorf("the help does not give the limit of the license:\n%s", v)
+	}
+}

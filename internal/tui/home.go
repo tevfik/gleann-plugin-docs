@@ -38,16 +38,17 @@ var preSetupMenuItems = []menuItem{
 	{title: "Quit", desc: "Exit", icon: "👋", screen: ScreenHome},
 }
 
-// Menu items shown after onboarding/setup is completed.
+// Menu items shown after onboarding/setup is completed: what the plugin does
+// first, then the entries every gleann plugin has, in the same order.
 var postSetupMenuItems = []menuItem{
-	{title: "Convert", desc: "Convert document (PDF, Office, image) to markdown or JSON", icon: "📄", screen: ScreenConvert},
+	{title: "Convert", desc: "Convert document (PDF, Office, image) to markdown", icon: "📄", screen: ScreenConvert},
 	{title: "Serve", desc: "Plugin server for gleann (HTTP daemon on :8765)", icon: "🔌", screen: ScreenServe}, // replaced by serveMenuItem at runtime
-	{title: "Models", desc: "Verify & download OCR and VLM model weights", icon: "🔬", screen: ScreenModels},
-	{title: "Setup", desc: "Configure page parser, OCR profile, VLM & DPI", icon: "⚙ ", screen: ScreenSetup},
-	{title: "Settings", desc: "Every setting, one at a time (the same ones as the gleann web UI)", icon: "🎛 ", screen: ScreenSettings},
+	{title: "Models", desc: "Check the model files the current settings need", icon: "🔬", screen: ScreenModels},
+	{title: "Setup", desc: "Choose the page parser and the VLM, download the models", icon: "⚙ ", screen: ScreenSetup},
+	{title: "Settings", desc: "Change one setting (the same ones as the gleann web UI)", icon: "🎛 ", screen: ScreenSettings},
 	{title: "Update", desc: "Update from the latest GitHub release", icon: "⬆ ", screen: ScreenUpdate},
-	{title: "Install", desc: "Register plugin into ~/.gleann/plugins.json", icon: "📦", screen: ScreenInstall},
-	{title: "Uninstall", desc: "Remove plugin from ~/.gleann/plugins.json", icon: "🗑 ", screen: ScreenUninstall},
+	{title: "Install", desc: "Register with gleann (plugins.json)", icon: "📦", screen: ScreenInstall},
+	{title: "Uninstall", desc: "Remove from gleann (plugins.json); asks first", icon: "🗑 ", screen: ScreenUninstall},
 	{title: "Quit", desc: "Exit", icon: "👋", screen: ScreenHome},
 }
 
@@ -63,12 +64,16 @@ type HomeModel struct {
 	chosen   Screen
 	items    []menuItem
 	cfg      *config.Config
+	warning  string // why the settings file, or a part of it, is not used
 }
 
 // NewHomeModel creates a home screen model, loading current config to determine menu items.
 func NewHomeModel() HomeModel {
-	cfg := config.Load()
-	return newHomeModelWithConfig(cfg)
+	m := newHomeModelWithConfig(config.Load())
+	if err := config.Check(); err != nil {
+		m.warning = err.Error()
+	}
+	return m
 }
 
 // NewHomeModelWithConfig creates a home screen with the given config.
@@ -134,50 +139,39 @@ func (m HomeModel) View() string {
 		return "\n  " + lipgloss.NewStyle().Foreground(ColorMuted).Render("Bye! 👋") + "\n"
 	}
 
-	var b strings.Builder
-	b.WriteString(Logo())
-	b.WriteString("\n")
-	b.WriteString(SubtitleStyle.Render("  Local document extraction & OCR companion for gleann"))
-	b.WriteString("\n\n")
-
+	scr := screen{width: m.width, height: m.height, logo: Logo(), active: m.cursor,
+		head: SubtitleStyle.Render("  Local document extraction & OCR companion for gleann") + "\n"}
 	for i, item := range m.items {
 		if i == m.cursor {
-			b.WriteString(ActiveItemStyle.Render(fmt.Sprintf("▸ %s %s", item.icon, item.title)))
-			b.WriteString("\n")
-			b.WriteString(ActiveDescStyle.Render("  " + item.desc))
+			scr.rows = append(scr.rows, ActiveItemStyle.Render(fmt.Sprintf("▸ %s %s", item.icon, item.title))+"\n"+
+				wrap(ActiveDescStyle.PaddingLeft(4), item.desc, m.width))
 		} else {
-			b.WriteString(NormalItemStyle.Render(fmt.Sprintf("  %s %s", item.icon, item.title)))
-			b.WriteString("\n")
-			b.WriteString(DescStyle.Render(item.desc))
+			scr.rows = append(scr.rows, NormalItemStyle.Render(fmt.Sprintf("%s %s", item.icon, item.title))+"\n"+
+				wrap(DescStyle, item.desc, m.width))
 		}
-		b.WriteString("\n")
 	}
 
+	var foot strings.Builder
+	if m.warning != "" {
+		foot.WriteString("\n" + wrap(ErrorBadge.PaddingLeft(2), "⚠ "+config.Path()+": "+m.warning, m.width) + "\n")
+	}
 	if m.cfg != nil && m.cfg.Completed {
-		b.WriteString("\n")
 		engineStr := m.cfg.Engine
 		if engineStr == "" {
-			engineStr = "auto"
+			engineStr = config.EngineAuto
 		}
 		profileStr := m.cfg.Profile
 		if profileStr == "" {
 			profileStr = "latin"
 		}
-		vlmStr := "off"
-		if m.cfg.VLM {
-			vlmStr = "on"
-		}
 		dpiVal := m.cfg.DPI
 		if dpiVal == 0 {
 			dpiVal = 150
 		}
-		statusLine := fmt.Sprintf("  engine: %s │ profile: %s │ vlm: %s │ %d dpi",
-			engineStr, profileStr, vlmStr, dpiVal)
-		b.WriteString(lipgloss.NewStyle().Foreground(ColorDimFg).Render(statusLine))
-		b.WriteString("\n")
+		foot.WriteString("\n" + wrap(lipgloss.NewStyle().Foreground(ColorDimFg).PaddingLeft(2),
+			fmt.Sprintf("engine: %s │ profile: %s │ vlm: %s │ %d dpi", engineStr, profileStr, onOff(m.cfg.VLM), dpiVal), m.width) + "\n")
 	}
-
-	b.WriteString("\n")
-	b.WriteString(StatusBarStyle.Render("  ↑/↓ navigate • enter select • q quit"))
-	return b.String()
+	foot.WriteString(StatusBarStyle.Render("  ↑/↓ navigate • enter select • q quit"))
+	scr.foot = foot.String()
+	return scr.render()
 }

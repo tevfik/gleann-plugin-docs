@@ -4,14 +4,19 @@
 package tui
 
 import (
+	"bufio"
+	"cmp"
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"os/signal"
+	"path/filepath"
 	"strings"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
 
 	"github.com/tevfik/gleann-plugin-docs/internal/config"
 	"github.com/tevfik/gleann-plugin-docs/internal/docparser"
@@ -72,6 +77,8 @@ type Model struct {
 	status   string
 	saved    bool
 	quitting bool
+
+	width, height int // of the terminal, 0 = not known yet
 }
 
 // New starts from the stored config (or the defaults).
@@ -104,6 +111,9 @@ func (m Model) Init() tea.Cmd { return nil }
 
 func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
+	case tea.WindowSizeMsg:
+		m.width, m.height = msg.Width, msg.Height
+		return m, nil
 	case doneMsg:
 		m.busy = false
 		if msg.err != nil {
@@ -169,7 +179,7 @@ func (m Model) updateMenu(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			if err := m.hooks.Install(); err != nil {
 				m.status = "install failed: " + err.Error()
 			} else {
-				m.status = "registered in ~/.gleann/plugins.json"
+				m.status = "registered with gleann (plugins.json)"
 			}
 		case itemUpdate:
 			return m.updatePlugin()
@@ -369,6 +379,25 @@ type itemMeta struct {
 	desc  string
 }
 
+// label is the name of a row in the settings registry, so that Setup, Settings
+// and the web form call it the same.
+func label(it item) string {
+	if f, ok := config.Settings().Field(settingKeys[it]); ok {
+		return f.Label
+	}
+	return ""
+}
+
+// vlmHint says when the VLM is on but reads nothing: PP-OCR and Indra take the
+// scanned pages beyond the page budget, which is 0 unless it is raised.
+func (m Model) vlmHint() string {
+	c := m.cfg
+	if c.VLM && c.VLMMaxPages == 0 && !c.ForceVLM && c.Engine != config.EngineOff && c.Engine != config.EngineTesseract {
+		return "reads no page while the page parser is installed: raise \"VLM page budget\" in Settings"
+	}
+	return "vision model for dense, complex pages and layouts"
+}
+
 func (m Model) itemsMeta() [itemCount]itemMeta {
 	dpi := m.cfg.DPI
 	if dpi == 0 {
@@ -383,57 +412,57 @@ func (m Model) itemsMeta() [itemCount]itemMeta {
 	return [itemCount]itemMeta{
 		itemEngine: {
 			icon:  "⚙ ",
-			title: "Page Parser",
+			title: label(itemEngine),
 			value: m.cfg.Engine,
 			desc:  engineHint(m.cfg.Engine),
 		},
 		itemProfile: {
 			icon:  "🔤",
-			title: "PP-OCR Profile",
+			title: label(itemProfile),
 			value: m.cfg.Profile,
-			desc:  "Target language/character set (latin, cyrillic, devanagari)",
+			desc:  "Script of the documents (latin covers Turkish; chinese)",
 		},
 		itemVLM: {
 			icon:  "👁 ",
-			title: "Granite VLM",
+			title: label(itemVLM),
 			value: onOff(m.cfg.VLM),
-			desc:  "Visual language model for dense complex pages & layouts",
+			desc:  m.vlmHint(),
 		},
 		itemDeep: {
 			icon:  "📊",
-			title: "Deep Tables",
+			title: label(itemDeep),
 			value: deepVal,
 			desc:  deepDesc,
 		},
 		itemDPI: {
 			icon:  "🔍",
-			title: "PDF Page DPI",
+			title: label(itemDPI),
 			value: fmt.Sprintf("%d dpi", dpi),
 			desc:  "Rasterization resolution (150 = fast, 200 = balanced, 300 = crisp)",
 		},
 		itemModels: {
 			icon:  "⬇ ",
-			title: "Download Models",
+			title: "Download models",
 			value: "enter to fetch",
 			desc:  "Verify & download missing ONNX/VLM model weights",
 		},
 		itemInstall: {
 			icon:  "🔌",
-			title: "Register in Gleann",
+			title: "Register with gleann",
 			value: "enter to register",
-			desc:  "Save capability registration to ~/.gleann/plugins.json",
+			desc:  "Add the plugin to plugins.json",
 		},
 		itemUpdate: {
 			icon:  "⬆ ",
-			title: "Update Plugin",
+			title: "Update",
 			value: "enter to update",
 			desc:  "Check for and install latest release from GitHub",
 		},
 		itemSave: {
 			icon:  "💾",
-			title: "Save and Quit",
+			title: "Save & Exit",
 			value: "enter or 's'",
-			desc:  "Persist settings to ~/.gleann/docs.json and exit",
+			desc:  "Save the settings and return to the menu",
 		},
 	}
 }
@@ -455,81 +484,75 @@ func engineHint(e string) string {
 }
 
 func (m Model) View() string {
-	var b strings.Builder
-	b.WriteString(Logo())
-	b.WriteString("\n")
-	b.WriteString(SubtitleStyle.Render("  Local document extraction & OCR companion for gleann"))
-	b.WriteString("\n")
-	b.WriteString(DescStyle.Render("  Config: " + config.Path()))
-	b.WriteString("\n\n")
+	scr := screen{width: m.width, height: m.height, logo: Logo(), active: int(m.cursor),
+		head: SubtitleStyle.MarginBottom(0).Render("  Local document extraction & OCR companion for gleann") + "\n" +
+			DescStyle.PaddingLeft(2).Render(clip("Config: "+config.Path(), m.width-2)) + "\n\n"}
+	text := lipgloss.NewStyle().PaddingLeft(2)
 
 	if m.mode == modeLicense {
-		b.WriteString(WarnBadge.Render("  ⚠ License Confirmation (Indra Models)") + "\n\n")
-		b.WriteString("  " + wrap(indra.License, 76) + "\n\n")
-		b.WriteString("  Download the Indra models (~9 MB)? [y/N] ")
-		return b.String()
+		scr.rows = []string{WarnBadge.Render("  ⚠ License Confirmation (Indra Models)") + "\n\n" +
+			wrap(text, indra.License, cmp.Or(m.width, 80)) + "\n\n  Download the Indra models (~9 MB)? [y/N] "}
+		scr.active = 0
+		return scr.render()
 	}
 
 	items := m.itemsMeta()
 	for i, it := range items {
-		active := item(i) == m.cursor
-		if active {
-			b.WriteString(ActiveItemStyle.Render(fmt.Sprintf("▸ %s %-18s %s", it.icon, it.title, ValueBadgeActive.Render("["+it.value+"]"))))
-			b.WriteString("\n")
-			b.WriteString(ActiveDescStyle.Render(fmt.Sprintf("  %s", it.desc)))
-			b.WriteString("\n")
+		if item(i) == m.cursor {
+			scr.rows = append(scr.rows, ActiveItemStyle.Render(fmt.Sprintf("▸ %s %-20s %s", it.icon, it.title, ValueBadgeActive.Render("["+it.value+"]")))+"\n"+
+				wrap(ActiveDescStyle.PaddingLeft(4), it.desc, m.width))
 		} else {
-			b.WriteString(NormalItemStyle.Render(fmt.Sprintf("  %s %-18s %s", it.icon, it.title, ValueBadgeNormal.Render("["+it.value+"]"))))
-			b.WriteString("\n")
-			b.WriteString(DescStyle.Render(fmt.Sprintf("  %s", it.desc)))
-			b.WriteString("\n")
+			scr.rows = append(scr.rows, NormalItemStyle.Render(fmt.Sprintf("%s %-20s %s", it.icon, it.title, ValueBadgeNormal.Render("["+it.value+"]")))+"\n"+
+				wrap(DescStyle, it.desc, m.width))
 		}
 	}
 
-	b.WriteString("\n")
-	b.WriteString(SectionHeaderStyle.Render("  📦 Installed Models & Runtime"))
-	b.WriteString("\n")
+	// The state of the files goes with the last row, so that it scrolls into
+	// view with it.
+	var b strings.Builder
+	line := func(s string) { b.WriteString(wrap(text, s, m.width) + "\n") }
+	b.WriteString("\n\n" + SectionHeaderStyle.MarginTop(0).Render("  📦 Installed models & runtime") + "\n")
 
 	if !m.needsORT() && m.cfg.LocalFallback() != nil {
 		// Only an outage of the server runs a model here: the runtime matters for the local fallback alone.
 		if _, err := m.cfg.FindORTLibrary(); err != nil {
-			b.WriteString("  " + WarnBadge.Render("⚠ missing ") + "libonnxruntime" + DescStyle.Render(" (every stage runs on the inference server; needed only for the local fallback)") + "\n")
+			line(WarnBadge.Render("⚠ missing ") + "libonnxruntime" + DescStyle.Render(" (every stage runs on the inference server; needed only for the local fallback)"))
 		} else {
-			b.WriteString("  " + SuccessBadge.Render("✓ ok      ") + "libonnxruntime" + DescStyle.Render(" (every stage runs on the inference server; used only by the local fallback)") + "\n")
+			line(SuccessBadge.Render("✓ ok      ") + "libonnxruntime" + DescStyle.Render(" (every stage runs on the inference server; used only by the local fallback)"))
 		}
 	} else if !m.needsORT() {
-		b.WriteString("  " + SuccessBadge.Render("✓ ok      ") + "libonnxruntime not needed" + DescStyle.Render(" (every stage runs on the inference server)") + "\n")
+		line(SuccessBadge.Render("✓ ok      ") + "libonnxruntime not needed" + DescStyle.Render(" (every stage runs on the inference server)"))
 	} else if _, err := m.cfg.FindORTLibrary(); err != nil {
-		b.WriteString("  " + WarnBadge.Render("⚠ missing ") + "libonnxruntime" + DescStyle.Render(" (press enter on Download models or set GLEANN_ORT_LIB)") + "\n")
+		line(WarnBadge.Render("⚠ missing ") + "libonnxruntime" + DescStyle.Render(" ("+err.Error()+")"))
 	} else {
-		b.WriteString("  " + SuccessBadge.Render("✓ ok      ") + "libonnxruntime runtime active\n")
+		line(SuccessBadge.Render("✓ ok      ") + "libonnxruntime")
 	}
 
 	if m.cfg.Engine == config.EngineTesseract {
 		if p, err := tesseract.Locate(m.cfg.Tesseract); err != nil {
-			b.WriteString("  " + WarnBadge.Render("⚠ missing ") + "tesseract" + DescStyle.Render(" ("+tesseract.InstallHint+")") + "\n")
+			line(WarnBadge.Render("⚠ missing ") + "tesseract" + DescStyle.Render(" ("+tesseract.InstallHint+")"))
 		} else {
-			b.WriteString("  " + SuccessBadge.Render("✓ ok      ") + "tesseract " + DescStyle.Render(p) + "\n")
+			line(SuccessBadge.Render("✓ ok      ") + "tesseract " + DescStyle.Render(p))
 		}
 	}
 
 	for _, t := range engine.SystemTools() {
 		if t.OK {
-			b.WriteString("  " + SuccessBadge.Render("✓ ok      ") + t.Name + "\n")
+			line(SuccessBadge.Render("✓ ok      ") + t.Name)
 		} else {
-			b.WriteString("  " + WarnBadge.Render("⚠ missing ") + t.Name + DescStyle.Render(" (for "+t.NeededFor+"): "+t.Hint()) + "\n")
+			line(WarnBadge.Render("⚠ missing ") + t.Name + DescStyle.Render(" (for "+t.NeededFor+"): "+t.Hint()))
 		}
 	}
 
 	sets := m.sets()
 	if len(sets) == 0 {
-		b.WriteString("  " + DescStyle.Render("no additional models needed for current engine") + "\n")
+		line(DescStyle.Render("no additional models needed for current engine"))
 	}
 	for _, s := range sets {
 		if n, bytes := s.missing(); n == 0 {
-			b.WriteString("  " + SuccessBadge.Render("✓ ok      ") + s.name + "\n")
+			line(SuccessBadge.Render("✓ ok      ") + s.name)
 		} else {
-			b.WriteString("  " + WarnBadge.Render("⚠ missing ") + fmt.Sprintf("%-28s (%d files, %.1f MB)", s.name, n, float64(bytes)/1e6) + "\n")
+			line(WarnBadge.Render("⚠ missing ") + fmt.Sprintf("%-28s (%d files, %.1f MB)", s.name, n, float64(bytes)/1e6))
 		}
 	}
 
@@ -539,33 +562,24 @@ func (m Model) View() string {
 			install += " --indra"
 		}
 		if f.Ready() {
-			b.WriteString("  " + SuccessBadge.Render("✓ ok      ") + "local fallback" + DescStyle.Render(" (fallback: ready; used if the inference server is unavailable)") + "\n")
+			line(SuccessBadge.Render("✓ ok      ") + "local fallback" + DescStyle.Render(" (fallback: ready; used if the inference server is unavailable)"))
 		} else {
-			b.WriteString("  " + WarnBadge.Render("⚠ missing ") + "local fallback" + DescStyle.Render(" (fallback: missing "+strings.Join(f.Missing, ", ")+"; `"+install+"` installs it, nothing is downloaded by itself)") + "\n")
+			line(WarnBadge.Render("⚠ missing ") + "local fallback" + DescStyle.Render(" (fallback: missing "+strings.Join(f.Missing, ", ")+"; `"+install+"` installs it, nothing is downloaded by itself)"))
 		}
 	}
 
+	scr.rows[len(scr.rows)-1] += strings.TrimSuffix(b.String(), "\n")
+
+	foot := "\n"
 	if m.status != "" {
-		b.WriteString("\n  " + ActiveDescStyle.Render("ℹ "+m.status) + "\n")
+		foot += wrap(ActiveDescStyle, "ℹ "+m.status, m.width) + "\n"
 	}
-
-	b.WriteString("\n" + StatusBarStyle.Render("  ↑/↓ move · ←/→ adjust · enter select · s save · q quit without saving") + "\n")
-	return b.String()
-}
-
-func wrap(s string, width int) string {
-	var out, line []string
-	n := 0
-	for _, w := range strings.Fields(s) {
-		if n+len(w)+1 > width && n > 0 {
-			out = append(out, strings.Join(line, " "))
-			line, n = nil, 0
-		}
-		line = append(line, w)
-		n += len(w) + 1
+	hint := "  ↑/↓ navigate • ←/→ change • enter select • s save • esc back without saving"
+	if m.busy {
+		hint = "  please wait • ctrl+c stop and go back"
 	}
-	out = append(out, strings.Join(line, " "))
-	return strings.Join(out, "\n")
+	scr.foot = foot + StatusBarStyle.MarginTop(0).Render(clip(hint, m.width))
+	return scr.render()
 }
 
 // Run shows the setup screen and returns the config and whether it was saved.
@@ -598,17 +612,17 @@ func RunApp(port int) error {
 				return err
 			}
 		case ScreenConvert:
-			runCLIMode("convert")
+			runConvert()
 		case ScreenServe:
 			runServeToggle(port)
 		case ScreenModels:
-			runCLIMode("models", "verify")
+			runModelsCheck(h.Config())
 		case ScreenUpdate:
 			runSubcommand("update")
 		case ScreenInstall:
 			runSubcommand("install")
 		case ScreenUninstall:
-			runSubcommand("uninstall")
+			runUninstall()
 		case ScreenSettings:
 			if _, err := tea.NewProgram(NewSettingsModel(), tea.WithAltScreen()).Run(); err != nil {
 				return fmt.Errorf("settings: %w", err)
@@ -626,8 +640,7 @@ func runSetupWizard(port int) error {
 		Update:  func() error { return runQuiet("update") },
 	}
 	m := New(cfg, h)
-	p := tea.NewProgram(m, tea.WithAltScreen())
-	if _, err := p.Run(); err != nil {
+	if _, err := tea.NewProgram(m, tea.WithAltScreen()).Run(); err != nil {
 		return fmt.Errorf("setup: %w", err)
 	}
 	return nil
@@ -652,6 +665,12 @@ func runQuiet(args ...string) error {
 }
 
 func runSubcommand(args ...string) {
+	runSelf(args...)
+	waitForEnter()
+}
+
+// runSelf runs another gleann-plugin-docs command in this terminal.
+func runSelf(args ...string) {
 	exe, err := os.Executable()
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
@@ -662,36 +681,107 @@ func runSubcommand(args ...string) {
 	if err := runForeground(cmd); err != nil {
 		fmt.Fprintf(os.Stderr, "\n%v\n", err)
 	}
-	fmt.Println("\nPress enter to return to menu...")
-	buf := make([]byte, 1)
-	_, _ = os.Stdin.Read(buf)
 }
 
-func runCLIMode(mode string, extraArgs ...string) {
-	exe, err := os.Executable()
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+func waitForEnter() {
+	fmt.Println("\nPress enter to return to menu...")
+	readLine(os.Stdin)
+}
+
+// readLine reads one line of the terminal, spaces included.
+func readLine(in io.Reader) string {
+	line, _ := bufio.NewReader(in).ReadString('\n')
+	return strings.TrimSpace(line)
+}
+
+// runConvert asks for a file and converts it.
+func runConvert() {
+	fmt.Print("Document to convert (empty = back): ")
+	path := typedPath(readLine(os.Stdin))
+	if path == "" {
 		return
 	}
-	var args []string
-	if mode == "convert" {
-		fmt.Print("Enter document file path to convert: ")
-		var path string
-		_, _ = fmt.Scanln(&path)
-		path = strings.TrimSpace(path)
-		if path == "" {
-			return
-		}
-		args = []string{"convert", path}
-	} else {
-		args = append([]string{mode}, extraArgs...)
+	runSubcommand("convert", path)
+}
+
+// typedPath turns what a user typed, pasted or dropped on the terminal into a
+// path: quotes around it go, a leading ~ is the home directory, and the result
+// is absolute, so that a name starting with "-" is no flag.
+func typedPath(s string) string {
+	if n := len(s); n > 1 && (s[0] == '\'' || s[0] == '"') && s[n-1] == s[0] {
+		s = s[1 : n-1]
 	}
-	cmd := exec.Command(exe, args...)
-	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
-	_ = runForeground(cmd)
-	fmt.Println("\nPress enter to return to menu...")
-	buf := make([]byte, 1)
-	_, _ = os.Stdin.Read(buf)
+	if s == "" {
+		return ""
+	}
+	if s == "~" || strings.HasPrefix(s, "~/") {
+		if home, err := os.UserHomeDir(); err == nil {
+			s = filepath.Join(home, s[1:])
+		}
+	}
+	if abs, err := filepath.Abs(s); err == nil {
+		return abs
+	}
+	return s
+}
+
+// runModelsCheck verifies the model files the current settings use.
+func runModelsCheck(cfg *config.Config) {
+	checks := modelChecks(cfg)
+	if len(checks) == 0 {
+		fmt.Printf("\nThe page parser %q needs no model files.\n", cfg.Engine)
+	}
+	for _, args := range checks {
+		fmt.Printf("\n%s\n", strings.Join(args, " "))
+		runSelf(args...)
+	}
+	fmt.Println("\nSetup -> Download models installs what is missing.")
+	waitForEnter()
+}
+
+// modelChecks lists the `models verify` commands for the sets cfg uses.
+func modelChecks(cfg *config.Config) [][]string {
+	var out [][]string
+	ppocr := []string{"models", "verify", "--profile", cmp.Or(cfg.Profile, "latin")}
+	switch cfg.Engine {
+	case config.EngineOff, config.EngineTesseract:
+	case config.EngineIndra:
+		out = append(out, []string{"models", "verify", "--indra"})
+	default:
+		out = append(out, ppocr)
+		if cfg.PreferIndra && cfg.IndraLicenseAccepted && cfg.Engine != config.EnginePaddle {
+			out = append(out, []string{"models", "verify", "--indra"})
+		}
+	}
+	if cfg.VLM {
+		out = append(out, []string{"models", "verify", "--vlm"})
+	}
+	return out
+}
+
+// confirm asks a yes/no question; anything but yes is no.
+func confirm(in io.Reader, question string) bool {
+	fmt.Print(question + " [y/N] ")
+	a := strings.ToLower(readLine(in))
+	return a == "y" || a == "yes"
+}
+
+// runUninstall removes the plugin from gleann after asking, and offers to stop
+// the background server, which would go on running.
+func runUninstall() {
+	fmt.Println("\nThis removes the plugin from gleann (plugins.json).\nThe settings, the models and the program stay.")
+	if !confirm(os.Stdin, "Remove it?") {
+		return
+	}
+	runSelf("uninstall")
+	if ServeEnabled() && confirm(os.Stdin, "The background plugin server is running. Stop and disable it?") {
+		if err := DisableServe(); err != nil {
+			fmt.Printf("✗ Error: %v\n", err)
+		} else {
+			fmt.Println("✓ Plugin server stopped; it will no longer start at login.")
+		}
+	}
+	waitForEnter()
 }
 
 // runForeground runs cmd in this terminal. Ctrl+C reaches the whole

@@ -2,6 +2,22 @@
 
 ## [Unreleased]
 
+### Changed
+- **The menus of the document and the sound plugin are alike:** the same order, names, key hints and first-run menu. A setting has the same name in Setup, in Settings and in gleann's web form. "Save & Exit" in Setup goes back to the menu, as before, and now says so.
+- **Uninstall asks first**, and offers to stop the background plugin server, which went on running.
+
+### Fixed
+- **Pressing Enter twice on the inference key no longer deletes it.** Enter on the empty box keeps the stored key; Del on the row removes it.
+- **Setup keeps settings that were changed while it was open.** It wrote the whole file back as it had read it, so a value set meanwhile in the web form or with `config set` was lost.
+- **Setup looks for models where the settings say.** `parser_models`, `vlm_models`, `indra_models` and `ort_lib` were ignored: files that were there counted as missing and were downloaded again into the default directory.
+- **The menus fit the terminal.** In a window of 80x24 the top of Setup and Settings was cut off, with the row under the cursor, and long texts ended at the edge. The rows now scroll with the cursor and texts are wrapped.
+- **"Models" in the menu checks the models in use:** the chosen PP-OCR profile, Indra or the VLM, not always the Latin set.
+- **"Convert" in the menu takes paths with spaces**, quotes and a leading `~`.
+- **The settings name the right limit of the Indra license:** USD 5M in revenue or funding, not USD 20M. The switch that accepts the license can now also be reached with the page parser on `auto`, where "Prefer Indra" needs it, and an acceptance given in Setup stays when Setup is left without saving.
+- **The background server keeps `GLEANN_CONFIG_DIR`.** It read `~/.gleann` although it had been enabled with another directory. Enable it again to correct an existing service.
+- **Setup says when the VLM reads nothing:** with the page parser installed, it needs a page budget above 0.
+- **A damaged settings file is reported in the menu.**
+
 ## [1.10.7] — 2026-12-29
 
 ### Changed

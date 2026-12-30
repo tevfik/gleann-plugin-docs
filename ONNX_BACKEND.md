@@ -60,8 +60,8 @@ GLEANN_DOCLING_ONNX=1 ./bin/gleann-plugin-docs convert scan.pdf
 
 `gleann-plugin-docs tui` is an interactive setup in the style of `gleann-plugin-sound tui`: choose the page
 parser, the PP-OCR profile, the Granite VLM and the PDF DPI, see which models are installed, download them
-(SHA-256 checked) and register the plugin in `~/.gleann/plugins.json`. It writes `~/.gleann/docs.json`;
-`GLEANN_DOCS_CONFIG` points elsewhere. Without a terminal use `gleann-plugin-docs config show` and
+(SHA-256 checked) and register the plugin in `~/.gleann/plugins.json`. It writes the rows you changed to
+`~/.gleann/docs.json`; `GLEANN_DOCS_CONFIG` points elsewhere. The menu's Settings screen has every setting. Without a terminal use `gleann-plugin-docs config show` and
 `config set <engine|prefer_indra|ocr_profile|tesseract_langs|tesseract|dpi|vlm|deep_tables|indra_license_accepted> <value>`.
 
 A variable that is set always wins over the file. Engines: `auto` (layout + PP-OCR when installed, the

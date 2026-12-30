@@ -217,7 +217,7 @@ func TestViewBrandingAndAppearance(t *testing.T) {
 		t.Error("View does not contain active arrow indicator ▸")
 	}
 	// Should show icons
-	if !strings.Contains(v, "Page Parser") || !strings.Contains(v, "Granite VLM") {
+	if !strings.Contains(v, "Page parser") || !strings.Contains(v, "Granite VLM") {
 		t.Error("View does not contain expected menu item titles")
 	}
 }
@@ -368,5 +368,57 @@ func TestLicenseAcceptanceStaysWithoutSave(t *testing.T) {
 	}
 	if err := config.Check(); err != nil {
 		t.Errorf("an accepted license alone is reported: %v", err)
+	}
+}
+
+func TestSetupSaysWhenTheVLMReadsNothing(t *testing.T) {
+	h := newHarness(t)
+	h.m.cfg.VLM = true
+	if v := h.m.View(); !strings.Contains(v, "VLM page budget") {
+		t.Errorf("no hint about the page budget:\n%s", v)
+	}
+	h.m.cfg.VLMMaxPages = 5
+	if v := h.m.View(); strings.Contains(v, "VLM page budget") {
+		t.Errorf("hint with a budget:\n%s", v)
+	}
+}
+
+func TestModelChecksFollowTheSettings(t *testing.T) {
+	for want, c := range map[string]config.Config{
+		"--profile latin":         {},
+		"--profile chinese --vlm": {Engine: config.EnginePaddle, Profile: "chinese", VLM: true},
+		"--indra":                 {Engine: config.EngineIndra},
+		"--profile latin --indra": {PreferIndra: true, IndraLicenseAccepted: true},
+		"--vlm":                   {Engine: config.EngineOff, VLM: true},
+		"":                        {Engine: config.EngineTesseract},
+	} {
+		var got []string
+		for _, args := range modelChecks(&c) {
+			got = append(got, args[2:]...)
+		}
+		if g := strings.Join(got, " "); g != want {
+			t.Errorf("%+v: %q, want %q", c, g, want)
+		}
+	}
+}
+
+func TestTypedPathAndConfirm(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	for in, want := range map[string]string{
+		"": "", "/a/my file.pdf": "/a/my file.pdf", "'/a/my file.pdf'": "/a/my file.pdf", "~/b c.pdf": filepath.Join(home, "b c.pdf"),
+	} {
+		if got := typedPath(readLine(strings.NewReader(in + "\n"))); got != filepath.FromSlash(want) {
+			t.Errorf("typedPath(%q) = %q, want %q", in, got, want)
+		}
+	}
+	if got := typedPath("-x.pdf"); !filepath.IsAbs(got) {
+		t.Errorf("a name like a flag stays %q", got)
+	}
+	for in, want := range map[string]bool{"": false, "\n": false, "n\n": false, "remove\n": false, "y\n": true, "YES\n": true} {
+		if confirm(strings.NewReader(in), "?") != want {
+			t.Errorf("confirm(%q) = %v", in, !want)
+		}
 	}
 }
