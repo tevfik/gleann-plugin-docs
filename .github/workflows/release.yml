@@ -17,7 +17,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
@@ -40,10 +40,10 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Download all artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           pattern: gleann-plugin-docs-linux-*
           path: dist
@@ -63,7 +63,7 @@ jobs:
           fi
 
       - name: Publish GitHub Release
-        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
+        uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3.0.4
         with:
           files: dist/*
           body_path: ${{ steps.notes.outputs.path }}
@@ -97,7 +97,7 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       # The published files are the input: checksums.txt must describe what
       # users download, also when this job runs hours later.
@@ -107,7 +107,7 @@ jobs:
           cd dist && sha256sum --check --strict checksums.txt
 
       - name: Download the macOS file
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: gleann-plugin-docs-darwin-arm64
           path: macos
