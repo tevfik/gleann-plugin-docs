@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [1.10.8] — 2026-12-31
+
 ### Changed
 - **The menus of the document and the sound plugin are alike:** the same order, names, key hints and first-run menu. A setting has the same name in Setup, in Settings and in gleann's web form. "Save & Exit" in Setup goes back to the menu, as before, and now says so.
 - **Uninstall asks first**, and offers to stop the background plugin server, which went on running.
