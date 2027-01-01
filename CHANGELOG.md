@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+### Fixed
+- **Per cents in Excel files keep their sign.** A cell that Excel shows as `15%` was written as `0.15`, so a question about 15 % found nothing. `.xlsx` and `.xls` files get this when they are indexed again.
+
 ## [1.10.8] — 2026-12-31
 
 ### Changed

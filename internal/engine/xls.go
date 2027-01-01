@@ -374,7 +374,8 @@ func boolErr(val, isErr byte) string {
 	return "#ERR"
 }
 
-// number renders a numeric cell, as an ISO date when its number format is a date/time one.
+// number renders a numeric cell, as an ISO date when its number format is a
+// date/time one and with its sign when it is a per cent one.
 func (bk *cellFormats) number(xf int, v float64) string {
 	if bk.isDate(xf) && v >= 0 && v < 2958466 {
 		if bk.isElapsed(bk.xfFormat[xf]) {
@@ -394,7 +395,22 @@ func (bk *cellFormats) number(xf int, v float64) string {
 		}
 		return t.Format("2006-01-02 15:04:05")
 	}
+	if bk.isPercent(xf) {
+		// Excel keeps 15 digits; more would show 0.29 as 28.999999999999996%.
+		if p, err := strconv.ParseFloat(strconv.FormatFloat(v*100, 'g', 15, 64), 64); err == nil {
+			return strconv.FormatFloat(p, 'f', -1, 64) + "%"
+		}
+	}
 	return strconv.FormatFloat(v, 'f', -1, 64)
+}
+
+// isPercent reports whether the cell format xf shows a hundredth as a per cent.
+func (bk *cellFormats) isPercent(xf int) bool {
+	if xf < 0 || xf >= len(bk.xfFormat) {
+		return false
+	}
+	idx := bk.xfFormat[xf]
+	return idx == 9 || idx == 10 || idx >= 164 && strings.Contains(formatCodes(bk.formats[idx]), "%")
 }
 
 // isDate reports whether the cell format xf shows a date or a time.
@@ -417,7 +433,12 @@ func (bk *cellFormats) isDateFormat(idx uint16) bool {
 	case idx < 164:
 		return false
 	}
-	f := bk.formats[idx]
+	return containsDateToken(formatCodes(bk.formats[idx]))
+}
+
+// formatCodes returns the codes of a number format's first section, without
+// quoted text, escaped characters and brackets.
+func formatCodes(f string) string {
 	var in strings.Builder
 	quoted, bracket := false, false
 	for i := 0; i < len(f); i++ {
@@ -434,12 +455,12 @@ func (bk *cellFormats) isDateFormat(idx uint16) bool {
 		case c == '\\' || c == '_' || c == '*':
 			i++
 		case c == ';':
-			return containsDateToken(in.String())
+			return in.String()
 		default:
 			in.WriteByte(c)
 		}
 	}
-	return containsDateToken(in.String())
+	return in.String()
 }
 
 func containsDateToken(s string) bool {

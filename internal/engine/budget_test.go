@@ -20,7 +20,7 @@ import (
 var budgetExemptions = map[string]string{
 	"limits.go:mdBuilder:strings.Builder":              "the budgeted builder type itself",
 	"headings.go:promoteNumberedHeadings:strings.Join": "re-joins the lines of a page whose text was already charged; same size",
-	"xls.go:isDateFormat:strings.Builder":              "scratch for one number-format string, bounded by the workbook's format record (input)",
+	"xls.go:formatCodes:strings.Builder":               "scratch for one number-format string, bounded by the workbook's format record (input)",
 	"xls.go:readSST:strings.Builder":                   "scratch for one shared string, bounded by its record (input); the sheet text is charged when rendered",
 	"pdfscan.go:mergeLayer:strings.Join":               "the OCR text plus lines of the same page's text layer, at most their sum; convertPDF charges the merged page",
 	"pdfscan.go:normalizeLine:strings.Join":            "collapses whitespace of one line for a comparison; never kept",

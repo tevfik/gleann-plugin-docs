@@ -74,6 +74,35 @@ func TestXLSXDatesAreISO(t *testing.T) {
 	}
 }
 
+// Days, times and per cents as a person reads them in the sheet: the cells of a
+// list whose passages are searched by "1 March 2025" or "15 %".
+func TestXLSXPercentsAreWritten(t *testing.T) {
+	cell := func(ref, style, v string) string { return `<c r="` + ref + `" s="` + style + `"><v>` + v + `</v></c>` }
+	parts := xlsxParts(`<row r="1">` + cell("A1", "1", "45717") + cell("B1", "2", "45717.409722222219") + cell("C1", "3", "0.40972222222222221") + cell("D1", "4", "1.5") +
+		cell("E1", "5", "0.15") + cell("F1", "6", "0.28999999999999998") + cell("G1", "7", "-0.0725") + cell("H1", "5", "1.2") + cell("I1", "8", "0.15") + cell("J1", "0", "0.15") + cell("K1", "5", "") + `</row>`)
+	parts["xl/styles.xml"] = `<styleSheet><numFmts><numFmt numFmtId="164" formatCode="dd/mm/yyyy\ hh:mm"/><numFmt numFmtId="165" formatCode="[h]:mm"/>` +
+		`<numFmt numFmtId="166" formatCode="0.0%;[Red]\-0.0%"/><numFmt numFmtId="167" formatCode="0.00&quot; % of all&quot;"/></numFmts>` +
+		`<cellXfs><xf numFmtId="0"/><xf numFmtId="14"/><xf numFmtId="164"/><xf numFmtId="20"/><xf numFmtId="165"/><xf numFmtId="9"/><xf numFmtId="10"/><xf numFmtId="166"/><xf numFmtId="167"/></cellXfs></styleSheet>`
+	md, err := convertFile(t, writeZip(t, "a.xlsx", parts))
+	want := "| 2025-03-01 | 2025-03-01 09:50:00 | 09:50:00 | 36:00:00 | 15% | 29% | -7.25% | 120% | 0.15 | 0.15 |"
+	if err != nil || !strings.Contains(md, want) {
+		t.Errorf("md = %q, err = %v; want %s", md, err, want)
+	}
+}
+
+// The .xls reader goes through the same formats.
+func TestCellFormatsPercent(t *testing.T) {
+	bk := &cellFormats{xfFormat: []uint16{0, 9, 10, 164, 165, 166}, formats: map[uint16]string{164: `0"%"`, 165: `[Blue]0.0%`, 166: `0\%`}}
+	for xf, want := range []string{"0.15", "15%", "15%", "0.15", "15%", "0.15"} {
+		if got := bk.number(xf, 0.15); got != want {
+			t.Errorf("format %d: %s, want %s", xf, got, want)
+		}
+	}
+	if got := bk.number(1, 1.0/3); got != "33.3333333333333%" {
+		t.Errorf("a third: %s", got)
+	}
+}
+
 func TestEPUBChapterNamesAreURLs(t *testing.T) {
 	page := func(s string) string { return "<html><body><p>" + s + "</p></body></html>" }
 	md, err := convertFile(t, writeZip(t, "a.epub", map[string]string{

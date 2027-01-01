@@ -405,8 +405,8 @@ func parseWorksheet(budget *zipBudget, ob *outBudget, f *zip.File, sharedStrings
 						val = sharedStrings[idx]
 					}
 				case "", "n":
-					// Dates are numbers with a date format; anything else stays as stored.
-					if formats.isDate(cellStyle) {
+					// Dates and per cents are numbers with such a format; anything else stays as stored.
+					if formats.isDate(cellStyle) || formats.isPercent(cellStyle) {
 						if v, err := strconv.ParseFloat(val, 64); err == nil {
 							val = formats.number(cellStyle, v)
 						}
