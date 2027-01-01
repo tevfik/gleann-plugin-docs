@@ -14,6 +14,17 @@ package engine
 #endif
 #include <stdlib.h>
 #include <string.h>
+#ifdef __GLIBC__
+#include <malloc.h>
+#endif
+
+// docling_trim_heap gives the free pages of the C heap back to the system.
+// Only glibc keeps them and has malloc_trim.
+static void docling_trim_heap(void) {
+#ifdef __GLIBC__
+    malloc_trim(0);
+#endif
+}
 
 typedef struct {
     char *buf;
@@ -292,6 +303,9 @@ func (e *EIFDoclingEngine) UnloadIdle() bool {
 	}
 	if unloaded {
 		debug.FreeOSMemory()
+		// That reaches the Go heap only. The closed ONNX sessions freed their
+		// memory into the C heap, and glibc keeps more of it with every unload.
+		C.docling_trim_heap()
 	}
 	return unloaded
 }

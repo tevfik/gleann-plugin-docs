@@ -3,6 +3,7 @@
 ## [Unreleased]
 
 ### Fixed
+- **`--idle-unload` gives back the memory that the OCR models used.** The C library kept part of it, and more with every round: after a few conversions, four of them at the same time, the idle plugin still held 220 MB with the Indra engine and 308 MB with the default one. On Linux (glibc) that memory now goes back to the system: 110 and 160 MB in the same test.
 - **Per cents in Excel files keep their sign.** A cell that Excel shows as `15%` was written as `0.15`, so a question about 15 % found nothing. `.xlsx` and `.xls` files get this when they are indexed again.
 
 ## [1.10.8] — 2026-12-31
